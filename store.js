@@ -57,7 +57,7 @@ export function defaults() {
     .map(([name, icon], i) => ({ id: id(), name, icon, openingEUR: 0, order: i }));
   const settings = {
     defaultCurrency: 'EUR', travelOn: false, travelCurrency: 'USD', currencies: ['EUR', 'GBP', 'USD'], theme: 'auto',
-    budgets: {},
+    budgets: {}, trips: [], activeTrip: '',
     lastCsvPromptMonth: null, defaultAccount: accts[0].id, createdAt: Date.now(), joeMode: false,
   };
   return { cats, accts, settings };
@@ -200,6 +200,16 @@ export const cat = id => S.cats.find(c => c.id === id) || UNKNOWN_CAT;
 export const acct = id => S.accts.find(a => a.id === id) || null;
 export const catsOf = type => S.cats.filter(c => c.type === type).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 export const accounts = () => [...S.accts].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+// ---------- trips ----------
+// A trip is a simple tag on expenses (t.tripId). Trips live in settings.trips as { id, name, icon },
+// so backups carry them. settings.activeTrip is the trip new expenses are tagged with ('' = none).
+export const trips = () => (S.settings && S.settings.trips) || [];
+export const trip = id => (id && trips().find(x => x.id === id)) || null;
+export const activeTrip = () => (trip(S.settings && S.settings.activeTrip) || {}).id || '';
+// Every expense tagged with the trip, oldest first (all categories, the same as the exports).
+export const tripTx = id => S.tx.filter(t => t.type === 'expense' && t.tripId === id)
+  .sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
 
 // ---------- aggregates ----------
 // A category can be excluded from spending: its expenses stay in the list and in every

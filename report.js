@@ -33,27 +33,25 @@ class Doc {
   section(title, need = 0) { this.ensure(40 + need); txt(this.ctx, title, M, this.y + 14, { size: 14, weight: 700 }); this.y += 26; }
 }
 
-export async function buildReportPDF(d) {
-  const doc = new Doc();
-  let ctx = doc.ctx;
-
-  // ---- header (clean, on white) ----
+// ---- shared sections ----
+function drawHeader(doc, { eyebrow, title, sub, headline, headlineGood }) {
+  const ctx = doc.ctx;
   ctx.fillStyle = C.blue; rr(ctx, M, 34, 22, 3, 1.5); ctx.fill();
-  txt(ctx, 'EXPENSE REPORT', M, 56, { size: 8.5, weight: 600, color: C.muted });
-  txt(ctx, d.month, M, 88, { size: 30, weight: 700 });
-  txt(ctx, `Shown in ${d.currency}${d.foreignNote ? ` (${d.foreignNote})` : ''} · generated ${d.generated}`, M, 106, { size: 9.5, color: C.muted, max: PW - 2 * M - 190 });
-  if (d.headline) {
+  txt(ctx, eyebrow, M, 56, { size: 8.5, weight: 600, color: C.muted });
+  txt(ctx, title, M, 88, { size: 30, weight: 700, max: PW - 2 * M - (headline ? 190 : 0) });
+  txt(ctx, sub, M, 106, { size: 9.5, color: C.muted, max: PW - 2 * M - 190 });
+  if (headline) {
     ctx.font = `600 10.5px ${FONT}`;
-    const hw = ctx.measureText(d.headline).width + 22;
-    ctx.fillStyle = d.headlineGood ? '#e8f6ec' : '#fdecec'; rr(ctx, PW - M - hw, 70, hw, 24, 12); ctx.fill();
-    txt(ctx, d.headline, PW - M - hw / 2, 86, { size: 10.5, weight: 600, color: d.headlineGood ? C.green : C.red, align: 'center' });
+    const hw = ctx.measureText(headline).width + 22;
+    ctx.fillStyle = headlineGood ? '#e8f6ec' : '#fdecec'; rr(ctx, PW - M - hw, 70, hw, 24, 12); ctx.fill();
+    txt(ctx, headline, PW - M - hw / 2, 86, { size: 10.5, weight: 600, color: headlineGood ? C.green : C.red, align: 'center' });
   }
   ctx.fillStyle = C.line; ctx.fillRect(M, 122, PW - 2 * M, .8);
   doc.y = 140;
-
-  // ---- KPI cards ----
-  const kw = (PW - 2 * M - 3 * 10) / 4;
-  d.kpis.forEach((k, i) => {
+}
+function drawKpis(doc, kpis) {
+  const ctx = doc.ctx, kw = (PW - 2 * M - 3 * 10) / 4;
+  kpis.forEach((k, i) => {
     const x = M + i * (kw + 10);
     ctx.fillStyle = C.card; rr(ctx, x, doc.y, kw, 70, 10); ctx.fill();
     txt(ctx, k.label, x + 12, doc.y + 20, { size: 9, color: C.muted, max: kw - 20 });
@@ -61,13 +59,13 @@ export async function buildReportPDF(d) {
     txt(ctx, k.sub || '', x + 12, doc.y + 60, { size: 8.5, color: k.subColor || C.muted, max: kw - 20 });
   });
   doc.y += 92;
-
-  // ---- categories ----
+}
+function drawCategories(doc, d) {
   const cats = d.cats.slice(0, 12);
   const rowsH = Math.max(150, cats.length * 22 + 10);
   doc.section('Spending by category', rowsH);
   doc.ensure(rowsH);
-  ctx = doc.ctx;
+  const ctx = doc.ctx;
   const cx = M + 70, cy = doc.y + 72, R = 62, th = 18;
   const total = cats.reduce((a, c) => a + c.value, 0) || 1;
   ctx.lineWidth = th; ctx.strokeStyle = C.line; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
@@ -98,6 +96,73 @@ export async function buildReportPDF(d) {
     ry += 22;
   }
   doc.y += rowsH + 14;
+}
+function drawTop(doc, top) {
+  if (!top.length) return;
+  doc.section('Biggest expenses', 44);
+  for (const t of top) {
+    doc.ensure(31); const ctx = doc.ctx;
+    txt(ctx, t.date, M, doc.y + 10, { size: 9.5, color: C.muted });
+    txt(ctx, t.title, M + 62, doc.y + 10, { size: 10, weight: 500, max: 250 });
+    txt(ctx, t.cat, M + 330, doc.y + 10, { size: 9.5, color: C.muted, max: 120 });
+    txt(ctx, t.value, PW - M, doc.y + 10, { size: 10, weight: 600, align: 'right' });
+    const ex = t.orig ? 9 : 0;
+    if (t.orig) txt(ctx, t.orig, PW - M, doc.y + 20, { size: 8, color: C.muted, align: 'right' });
+    ctx.fillStyle = C.line; ctx.fillRect(M, doc.y + 17 + ex, PW - 2 * M, .6);
+    doc.y += 22 + ex;
+  }
+  doc.y += 14;
+}
+// Every expense, grouped by date, starting on a new page.
+function drawAll(doc, all, allTotal) {
+  if (!all.length) return;
+  doc.newPage(); doc.y = M + 6; let ctx = doc.ctx;
+  txt(ctx, 'All expenses by date', M, doc.y + 14, { size: 14, weight: 700 });
+  txt(ctx, allTotal, PW - M, doc.y + 14, { size: 9.5, color: C.muted, align: 'right' });
+  doc.y += 30;
+  const colCat = M + 200, colAcct = M + 330;
+  for (const g of all) {
+    doc.ensure(24 + 19); ctx = doc.ctx;
+    ctx.fillStyle = C.card; rr(ctx, M, doc.y, PW - 2 * M, 20, 6); ctx.fill();
+    txt(ctx, g.label, M + 8, doc.y + 13.5, { size: 9.5, weight: 700 });
+    txt(ctx, g.sumStr, PW - M - 8, doc.y + 13.5, { size: 9.5, weight: 700, align: 'right' });
+    if (g.sumNote) { ctx.font = `700 9.5px ${FONT}`; txt(ctx, g.sumNote, PW - M - 18 - ctx.measureText(g.sumStr).width, doc.y + 13.5, { size: 8, color: C.muted, align: 'right', max: 240 }); }
+    doc.y += 24;
+    for (const t of g.items) {
+      const ex = t.orig ? 8 : 0;
+      doc.ensure(19 + ex); ctx = doc.ctx;
+      txt(ctx, t.title, M + 8, doc.y + 10, { size: 9.5, weight: 500, max: colCat - M - 18 });
+      txt(ctx, t.cat, colCat, doc.y + 10, { size: 9, color: C.muted, max: colAcct - colCat - 10 });
+      txt(ctx, t.acct, colAcct, doc.y + 10, { size: 9, color: C.muted, max: 70 });
+      txt(ctx, t.value, PW - M - 8, doc.y + 10, { size: 9.5, weight: 600, align: 'right', max: 105 });
+      if (t.orig) txt(ctx, t.orig, PW - M - 8, doc.y + 19, { size: 7.5, color: C.muted, align: 'right', max: 105 });
+      ctx.fillStyle = C.line; ctx.fillRect(M + 8, doc.y + 16 + ex, PW - 2 * M - 16, .5);
+      doc.y += 19 + ex;
+    }
+    doc.y += 6;
+  }
+  doc.y += 10;
+}
+async function finish(doc, footer) {
+  doc.pages.forEach((c, i) => {
+    const x = c.getContext('2d');
+    txt(x, footer, M, PH - 20, { size: 8, color: C.faint, max: PW - 2 * M - 80 });
+    txt(x, `Page ${i + 1} of ${doc.pages.length}`, PW - M, PH - 20, { size: 8, color: C.faint, align: 'right' });
+  });
+  const jpgs = [];
+  for (const c of doc.pages) jpgs.push(await canvasJpeg(c));
+  return new Blob([pdfFromJpegs(jpgs, c => [c.width, c.height], doc.pages)], { type: 'application/pdf' });
+}
+
+export async function buildReportPDF(d) {
+  const doc = new Doc();
+  let ctx;
+  drawHeader(doc, {
+    eyebrow: 'EXPENSE REPORT', title: d.month, headline: d.headline, headlineGood: d.headlineGood,
+    sub: `Shown in ${d.currency}${d.foreignNote ? ` (${d.foreignNote})` : ''} · generated ${d.generated}`,
+  });
+  drawKpis(doc, d.kpis);
+  drawCategories(doc, d);
 
   // ---- daily chart ----
   doc.section('Daily spending', 140);
@@ -112,22 +177,7 @@ export async function buildReportPDF(d) {
   bars(ctx, { x: M, y: doc.y, w: PW - 2 * M, h: 120, values: d.months.map(m => m.value), labels: d.months.map(m => m.label), color: C.blue, colors: d.months.map((m, i) => i === d.months.length - 1 ? C.blue : (m.budget && m.value > m.budget ? '#ff8a77' : '#9cc9ff')), ref: d.budget || null, fmt: d.fmtShort, valueLabels: d.months.map(m => m.valueStr) });
   doc.y += 150;
 
-  // ---- top expenses ----
-  if (d.top.length) {
-    doc.section('Biggest expenses', 44);
-    for (const t of d.top) {
-      doc.ensure(31); ctx = doc.ctx;
-      txt(ctx, t.date, M, doc.y + 10, { size: 9.5, color: C.muted });
-      txt(ctx, t.title, M + 62, doc.y + 10, { size: 10, weight: 500, max: 250 });
-      txt(ctx, t.cat, M + 330, doc.y + 10, { size: 9.5, color: C.muted, max: 120 });
-      txt(ctx, t.value, PW - M, doc.y + 10, { size: 10, weight: 600, align: 'right' });
-      const ex = t.orig ? 9 : 0;
-      if (t.orig) txt(ctx, t.orig, PW - M, doc.y + 20, { size: 8, color: C.muted, align: 'right' });
-      ctx.fillStyle = C.line; ctx.fillRect(M, doc.y + 17 + ex, PW - 2 * M, .6);
-      doc.y += 22 + ex;
-    }
-    doc.y += 14;
-  }
+  drawTop(doc, d.top);
 
   // ---- recurring ----
   if (d.recurring.length) {
@@ -145,46 +195,28 @@ export async function buildReportPDF(d) {
     doc.y += 26;
   }
 
-  // ---- every expense, by date ----
-  if (d.all.length) {
-    doc.newPage(); doc.y = M + 6; ctx = doc.ctx;
-    txt(ctx, 'All expenses by date', M, doc.y + 14, { size: 14, weight: 700 });
-    txt(ctx, d.allTotal, PW - M, doc.y + 14, { size: 9.5, color: C.muted, align: 'right' });
-    doc.y += 30;
-    const colCat = M + 200, colAcct = M + 330;
-    for (const g of d.all) {
-      doc.ensure(24 + 19); ctx = doc.ctx;
-      ctx.fillStyle = C.card; rr(ctx, M, doc.y, PW - 2 * M, 20, 6); ctx.fill();
-      txt(ctx, g.label, M + 8, doc.y + 13.5, { size: 9.5, weight: 700 });
-      txt(ctx, g.sumStr, PW - M - 8, doc.y + 13.5, { size: 9.5, weight: 700, align: 'right' });
-      if (g.sumNote) { ctx.font = `700 9.5px ${FONT}`; txt(ctx, g.sumNote, PW - M - 18 - ctx.measureText(g.sumStr).width, doc.y + 13.5, { size: 8, color: C.muted, align: 'right', max: 240 }); }
-      doc.y += 24;
-      for (const t of g.items) {
-        const ex = t.orig ? 8 : 0;
-        doc.ensure(19 + ex); ctx = doc.ctx;
-        txt(ctx, t.title, M + 8, doc.y + 10, { size: 9.5, weight: 500, max: colCat - M - 18 });
-        txt(ctx, t.cat, colCat, doc.y + 10, { size: 9, color: C.muted, max: colAcct - colCat - 10 });
-        txt(ctx, t.acct, colAcct, doc.y + 10, { size: 9, color: C.muted, max: 70 });
-        txt(ctx, t.value, PW - M - 8, doc.y + 10, { size: 9.5, weight: 600, align: 'right', max: 105 });
-        if (t.orig) txt(ctx, t.orig, PW - M - 8, doc.y + 19, { size: 7.5, color: C.muted, align: 'right', max: 105 });
-        ctx.fillStyle = C.line; ctx.fillRect(M + 8, doc.y + 16 + ex, PW - 2 * M - 16, .5);
-        doc.y += 19 + ex;
-      }
-      doc.y += 6;
-    }
-    doc.y += 10;
-  }
+  drawAll(doc, d.all, d.allTotal);
+  return finish(doc, `Expenses · ${d.month}`);
+}
 
-  // ---- footers ----
-  doc.pages.forEach((c, i) => {
-    const x = c.getContext('2d');
-    txt(x, `Expenses · ${d.month}`, M, PH - 20, { size: 8, color: C.faint });
-    txt(x, `Page ${i + 1} of ${doc.pages.length}`, PW - M, PH - 20, { size: 8, color: C.faint, align: 'right' });
+// Report for one trip: only the expenses tagged with it, whatever month they fall in.
+export async function buildTripPDF(d) {
+  const doc = new Doc();
+  drawHeader(doc, {
+    eyebrow: 'TRIP REPORT', title: d.title,
+    sub: `${d.span} · shown in ${d.currency}${d.foreignNote ? ` (${d.foreignNote})` : ''} · generated ${d.generated}`,
   });
-
-  const jpgs = [];
-  for (const c of doc.pages) jpgs.push(await canvasJpeg(c));
-  return new Blob([pdfFromJpegs(jpgs, c => [c.width, c.height], doc.pages)], { type: 'application/pdf' });
+  drawKpis(doc, d.kpis);
+  if (d.cats.length) drawCategories(doc, d);
+  if (d.daily.length) {
+    doc.section('Spending per day', 140);
+    doc.ensure(140);
+    bars(doc.ctx, { x: M, y: doc.y, w: PW - 2 * M, h: 120, values: d.daily, labels: d.dailyLabels, color: C.blue, fmt: d.fmtShort });
+    doc.y += 150;
+  }
+  drawTop(doc, d.top);
+  drawAll(doc, d.all, d.allTotal);
+  return finish(doc, `Trip · ${d.title}`);
 }
 
 function bars(ctx, { x, y, w, h, values, labels, color, colors, ref, fmt, valueLabels }) {

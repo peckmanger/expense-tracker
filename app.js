@@ -6,12 +6,13 @@ import {
   fmtDate, parseAmount, round2, money, dispCur, fmtE, toDisp, curToEur, eurToCur, eurOf, cat, catsOf, accounts,
   monthStats, byCategory, topN, hasBudget, totalBudgetEUR, catBudgetEUR, budgetFor, setBudget, removeCatBudget, advance, monthlyEquivalentEUR, freqLabel, pad,
   PALETTE, sortTx, acct, SHEET_HEAD, SHEET_TAIL, sheetKey, exportCur, exportCurSetting, toExport, fmtX, esc, rate, entryCur, foreignNote, monthTx,
+  trip, trips, tripTx, activeTrip,
 } from './store.js';
 import {
   renderTab, renderPage, tabBar, vTxList, sTx, sBudget, sRecurring, sGoal, sGoalAdd, sAccount, sCategory, sFilter,
-  sWelcome, sFileReady, I,
+  sWelcome, sFileReady, sTrip, dateSpan, I,
 } from './views.js';
-import { buildReportPDF } from './report.js';
+import { buildReportPDF, buildTripPDF } from './report.js';
 
 const $ = id => document.getElementById(id);
 const main = $('main'), tabbar = $('tabbar'), fab = $('fab'), sheetWrap = $('sheetWrap'), sheet = $('sheet'), toastEl = $('toast');
@@ -207,6 +208,18 @@ async function exportAllCsv() {
   for (const t of rows) lines.push([t.date, eurOf(t).toFixed(2), cat(t.categoryId).name, t.note || '', (acct(t.accountId) || {}).name || '', (+t.amount).toFixed(2), t.currency]);
   await offerFile(csvBlob(lines), `Expense-tracker-All-expenses-${today()}.csv`);
 }
+// Only the expenses tagged with one trip, one per row, amounts in the default currency.
+const tripFileName = (tr, ext) => `Trip-${(tr.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'trip')}.${ext}`;
+async function exportTripCsv(id) {
+  const tr = trip(id); if (!tr) return;
+  if (tripTx(id).some(t => t.ratePending || typeof t.eur !== 'number')) await resolvePending();
+  await ensureExportRate();
+  const xc = exportCur();
+  const lines = [['Date', `Amount (${xc})`, 'Category', 'Description', 'Account', 'Original amount', 'Original currency']];
+  for (const t of tripTx(id)) lines.push([t.date, toExport(eurOf(t)).toFixed(2), cat(t.categoryId).name, t.note || '', (acct(t.accountId) || {}).name || '', (+t.amount).toFixed(2), t.currency]);
+  await offerFile(csvBlob(lines), tripFileName(tr, 'csv'));
+  exportFallbackNote();
+}
 
 // ---------------------------------------------------------------- CSV import
 function parseCsv(text) {
@@ -392,6 +405,66 @@ async function exportPdf(mk) {
     console.error(e); toast('Could not create the PDF', { sub: String(e.message || e) });
   }
 }
+async function exportTripPdf(id) {
+  const tr = trip(id); if (!tr) return;
+  toast('Creating report…');
+  try {
+    if (tripTx(id).some(t => t.ratePending || typeof t.eur !== 'number')) await resolvePending();
+    await ensureExportRate();
+    const blob = await buildTripPDF(tripData(tr));
+    hideToast();
+    await offerFile(blob, tripFileName(tr, 'pdf'));
+    exportFallbackNote();
+  } catch (e) {
+    console.error(e); toast('Could not create the PDF', { sub: String(e.message || e) });
+  }
+}
+// Expenses grouped by date for the "All expenses by date" list in a PDF.
+function dayGroups(list) {
+  const xc = exportCur(), orig = t => (t.currency !== xc ? money(t.amount, t.currency) : '');
+  const all = [];
+  for (const t of list) {
+    let g = all[all.length - 1];
+    if (!g || g.key !== t.date) all.push(g = { key: t.date, label: fmtDate(t.date, { weekday: 'short', day: 'numeric', month: 'short' }), sum: 0, items: [], tx: [] });
+    g.sum += eurOf(t);
+    const c = cat(t.categoryId);
+    g.tx.push(t);
+    g.items.push({ title: t.note || c.name, cat: `${c.icon} ${c.name}`, acct: (acct(t.accountId) || {}).name || '', value: fmtX(eurOf(t)), orig: orig(t) });
+  }
+  all.forEach(g => { g.sumStr = fmtX(g.sum); g.sumNote = foreignNote(g.tx, xc); delete g.tx; });
+  return all;
+}
+function tripData(tr) {
+  const list = tripTx(tr.id), xc = exportCur();
+  const spent = list.reduce((a, t) => a + eurOf(t), 0);
+  const first = list.length ? list[0].date : today(), last = list.length ? list[list.length - 1].date : today();
+  const days = Math.round((new Date(last) - new Date(first)) / 864e5) + 1;
+  const m = {};
+  for (const t of list) m[t.categoryId] = (m[t.categoryId] || 0) + eurOf(t);
+  const cats = Object.entries(m).map(([id, v]) => ({ cat: cat(id), value: v })).sort((a, b) => b.value - a.value);
+  // One bar per day of the trip (only when it fits on the page).
+  const daily = [];
+  if (days > 1 && days <= 45) for (let d = first; d <= last; d = addDays(d, 1)) daily.push({ d, v: list.filter(t => t.date === d).reduce((a, t) => a + eurOf(t), 0) });
+  const orig = t => (t.currency !== xc ? money(t.amount, t.currency) : '');
+  const top = [...list].sort((a, b) => eurOf(b) - eurOf(a)).slice(0, 10)
+    .map(t => ({ date: fmtDate(t.date, { day: 'numeric', month: 'short' }), title: t.note || cat(t.categoryId).name, cat: `${cat(t.categoryId).icon} ${cat(t.categoryId).name}`, value: fmtX(eurOf(t)), orig: orig(t) }));
+  return {
+    title: tr.name, span: list.length ? dateSpan(list) : 'No expenses yet', currency: xc,
+    generated: fmtDate(today(), { day: 'numeric', month: 'long', year: 'numeric' }),
+    foreignNote: foreignNote(list, xc),
+    kpis: [
+      { label: 'Total spent', value: fmtX(spent), sub: `${list.length} expense${list.length === 1 ? '' : 's'}` },
+      { label: 'Days', value: String(list.length ? days : 0), sub: list.length ? dateSpan(list) : '' },
+      { label: 'Average per day', value: fmtX(list.length ? spent / days : 0), sub: '' },
+      cats[0] ? { label: 'Top category', value: `${cats[0].cat.icon} ${cats[0].cat.name}`, sub: `${fmtX(cats[0].value)} · ${Math.round(cats[0].value / (spent || 1) * 100)}% of spend` } : { label: 'Top category', value: '–', sub: '' },
+    ],
+    cats: cats.map(x => ({ name: x.cat.name, icon: x.cat.icon, color: x.cat.color, value: x.value, valueStr: fmtX(x.value) })),
+    catsDonut: topN(cats, 6).map(x => ({ value: x.value, color: x.cat.color })),
+    spentShort: fmtX(spent, { compact: true }), fmtShort: v => fmtX(v, { compact: true }),
+    daily: daily.map(x => x.v), dailyLabels: daily.map((x, i) => (i === 0 || (i + 1) % 5 === 0) ? fmtDate(x.d, { day: 'numeric', month: 'short' }) : ''),
+    top, all: dayGroups(list), allTotal: `${list.length} expense${list.length === 1 ? '' : 's'} · total ${fmtX(spent)}`,
+  };
+}
 function reportData(mk) {
   // The PDF is an export, so it includes categories that are excluded from spending.
   // Only the budget comparison leaves them out, the same as in the app.
@@ -409,16 +482,7 @@ function reportData(mk) {
   // Entries recorded in another currency (e.g. while travelling) keep a small note with the original amount.
   const xc = exportCur(), orig = t => (t.currency !== xc ? money(t.amount, t.currency) : '');
   const monthExp = S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk)).sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
-  const all = [];
-  for (const t of monthExp) {
-    let g = all[all.length - 1];
-    if (!g || g.key !== t.date) all.push(g = { key: t.date, label: fmtDate(t.date, { weekday: 'short', day: 'numeric', month: 'short' }), sum: 0, items: [], tx: [] });
-    g.sum += eurOf(t);
-    const c = cat(t.categoryId);
-    g.tx.push(t);
-    g.items.push({ title: t.note || c.name, cat: `${c.icon} ${c.name}`, acct: (acct(t.accountId) || {}).name || '', value: fmtX(eurOf(t)), orig: orig(t) });
-  }
-  all.forEach(g => { g.sumStr = fmtX(g.sum); g.sumNote = foreignNote(g.tx, xc); delete g.tx; });
+  const all = dayGroups(monthExp);
   const top = S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk)).sort((a, b) => eurOf(b) - eurOf(a)).slice(0, 10)
     .map(t => ({ date: fmtDate(t.date, { day: 'numeric', month: 'short' }), title: t.note || cat(t.categoryId).name, cat: `${cat(t.categoryId).icon} ${cat(t.categoryId).name}`, value: fmtX(eurOf(t)), orig: orig(t) }));
   const rec = S.recur.filter(r => r.active && r.type === 'expense').sort((a, b) => monthlyEquivalentEUR(b) - monthlyEquivalentEUR(a));
@@ -475,11 +539,11 @@ function applyTheme() {
 // ---------------------------------------------------------------- drafts
 function newTxDraft() {
   const st = S.settings;
-  return { type: 'expense', amount: '', currency: entryCur(), categoryId: '', accountId: st.defaultAccount || (accounts()[0] || {}).id, date: today(), note: '' };
+  return { type: 'expense', amount: '', currency: entryCur(), categoryId: '', accountId: st.defaultAccount || (accounts()[0] || {}).id, date: today(), note: '', tripId: activeTrip() };
 }
 function captureDraft() {
   const d = S.draft; if (!d) return;
-  for (const k of ['amount', 'currency', 'date', 'accountId', 'note', 'categoryId', 'name', 'frequency', 'nextDate', 'repeat']) if (field(k)) d[k] = field(k).value;
+  for (const k of ['amount', 'currency', 'date', 'accountId', 'note', 'categoryId', 'name', 'frequency', 'nextDate', 'repeat', 'tripId']) if (field(k)) d[k] = field(k).value;
   if (field('isSub')) d.isSub = field('isSub').checked;
   if (field('active')) d.active = field('active').checked;
 }
@@ -577,7 +641,7 @@ const A = {
     const old = d.id ? S.tx.find(x => x.id === d.id) : null;
     const t = {
       id: d.id || uid(), type: 'expense', amount, currency: d.currency, categoryId: d.categoryId, accountId: d.accountId,
-      date: d.date, note: (d.note || '').trim(), createdAt: d.createdAt || Date.now(),
+      date: d.date, note: (d.note || '').trim(), tripId: d.tripId || null, createdAt: d.createdAt || Date.now(),
       recurringId: d.recurringId || null, eur: old ? old.eur : null, rate: old ? old.rate : null, rateDate: old ? old.rateDate : null,
     };
     const btn = sheet.querySelector('[data-a="saveTx"]'); if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
@@ -726,6 +790,33 @@ const A = {
     await remove('cats', d.id); closeSheet(); render();
   },
 
+  // trips
+  newTrip() { S.draft = { name: '', icon: '✈️' }; openSheet(sTrip(S.draft), 'trip'); },
+  editTrip(el) {
+    const tr = trip(el.dataset.id); if (!tr) return;
+    S.draft = { ...tr }; openSheet(sTrip(S.draft), 'trip');
+  },
+  async saveTrip() {
+    const name = val('name').trim();
+    if (!name) return toast('Give the trip a name');
+    const st = S.settings, d = S.draft;
+    st.trips = trips();
+    const tr = { id: d.id || uid(), name, icon: val('icon').trim() || '✈️' };
+    const i = st.trips.findIndex(x => x.id === tr.id);
+    if (i >= 0) st.trips[i] = tr; else st.trips.push(tr);
+    if (field('isActive').checked) st.activeTrip = tr.id;
+    else if (st.activeTrip === tr.id) st.activeTrip = '';
+    await saveSettings(); closeSheet(); render();
+  },
+  async deleteTrip() {
+    const d = S.draft, st = S.settings, used = S.tx.filter(t => t.tripId === d.id);
+    if (!confirm(used.length ? `Delete "${d.name}"? Its ${used.length} expenses stay, without a trip.` : `Delete "${d.name}"?`)) return;
+    for (const t of used) { t.tripId = null; await upsert('tx', t); }
+    st.trips = trips().filter(x => x.id !== d.id);
+    if (st.activeTrip === d.id) st.activeTrip = '';
+    await saveSettings(); closeSheet(); render();
+  },
+
   // currencies & theme
   async toggleCur(el) {
     const c = el.dataset.v, st = S.settings;
@@ -777,6 +868,8 @@ const A = {
   makeMonthsCsv() { exportMonthsCsv(); },
   importCsv() { importFromWelcome = sheetKind === 'welcome'; csvInput.value = ''; csvInput.click(); },
   makePdf(el) { exportPdf(el.dataset.v); },
+  makeTripCsv(el) { exportTripCsv(el.dataset.id || ($('reportTrip') || {}).value); },
+  makeTripPdf(el) { exportTripPdf(el.dataset.id || ($('reportTrip') || {}).value); },
   async shareFile() {
     if (!pendingFile) return closeSheet();
     try { await navigator.share({ files: [pendingFile], title: pendingFile.name }); } catch (e) { if (!e || e.name !== 'AbortError') download(pendingFile); }
@@ -848,6 +941,7 @@ document.addEventListener('change', async e => {
     render();
     toast(st.travelOn ? `✈️ Travel currency: ${st.travelCurrency}` : 'Travel currency off', { sub: st.travelOn ? `New expenses start in ${st.travelCurrency}. Totals stay in ${st.defaultCurrency}.` : `New expenses start in ${st.defaultCurrency}. Earlier entries keep their original amounts.` });
   } else if (k === 'reportMonth') { S.ui.reportMonth = el.value; render(); }
+  else if (k === 'reportTrip') S.ui.reportTrip = el.value;
   else if (k === 'joeMode') {
     S.settings.joeMode = el.checked; await saveSettings(); render();
     toast(el.checked ? '🙈 Joe Mode on' : 'Joe Mode off', { sub: el.checked ? 'Totals are hidden. Everything is still tracked and exported.' : '' });
