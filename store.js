@@ -57,7 +57,7 @@ export function defaults() {
     .map(([name, icon], i) => ({ id: id(), name, icon, openingEUR: 0, order: i }));
   const settings = {
     defaultCurrency: 'GBP', exportCurrency: 'EUR', currencies: ['GBP', 'EUR', 'USD'], theme: 'auto',
-    budget: { mode: 'total', total: 0, perCategory: {}, currency: 'GBP' },
+    budgets: {},
     lastCsvPromptMonth: null, defaultAccount: accts[0].id, createdAt: Date.now(), joeMode: false,
   };
   return { cats, accts, settings };
@@ -240,21 +240,61 @@ export function accountBalanceEUR(a) {
 }
 
 // ---------- budgets ----------
+// Budgets are kept per month in settings.budgets, keyed 'YYYY-MM'. A month without its own
+// entry uses the latest earlier one, so a budget carries forward until it is changed.
+// '0000-00' is the starting budget from before budgets were per month (applies to all months).
 // Limits on excluded categories don't count towards the budget.
-const catLimits = b => Object.entries(b.perCategory).filter(([id]) => !isExcluded(id)).map(([, v]) => +v || 0);
-export function hasBudget() {
-  const b = S.settings.budget;
+const NO_BUDGET = { mode: 'total', total: 0, perCategory: {}, currency: 'EUR' };
+export function budgetPlan() {
+  const st = S.settings;
+  if (!st.budgets) {
+    st.budgets = {};
+    if (st.budget && (+st.budget.total > 0 || Object.keys(st.budget.perCategory || {}).length)) st.budgets['0000-00'] = st.budget;
+  }
+  delete st.budget;
+  return st.budgets;
+}
+// The month whose entry applies to mk, or null if no budget was ever set by then.
+export function budgetSource(mk = curMonth()) {
+  return Object.keys(budgetPlan()).filter(k => k <= mk).sort().pop() || null;
+}
+export function budgetFor(mk = curMonth()) {
+  const k = budgetSource(mk);
+  return k ? budgetPlan()[k] : NO_BUDGET;
+}
+const sameBudget = (a, b) => JSON.stringify(a || NO_BUDGET) === JSON.stringify(b || NO_BUDGET);
+// Sets the budget for month mk. Later months that follow along change with it, but if mk is
+// in the past the next month is pinned to what it had, so a past change stays in that month.
+// b = null drops mk's own entry, so it follows the month before again.
+export function setBudget(mk, b) {
+  const plan = budgetPlan(), next = addMonthsKey(mk, 1);
+  if (mk < curMonth() && !(next in plan)) plan[next] = JSON.parse(JSON.stringify(budgetFor(next)));
+  if (b) plan[mk] = b; else delete plan[mk];
+  // Tidy up: drop entries that are the same as what they would inherit anyway.
+  let prev = null;
+  for (const k of Object.keys(plan).sort()) {
+    if (sameBudget(plan[k], prev)) delete plan[k]; else prev = plan[k];
+  }
+}
+export function removeCatBudget(id) {
+  let changed = false;
+  for (const b of Object.values(budgetPlan())) if (b.perCategory && id in b.perCategory) { delete b.perCategory[id]; changed = true; }
+  return changed;
+}
+const catLimits = b => Object.entries(b.perCategory || {}).filter(([id]) => !isExcluded(id)).map(([, v]) => +v || 0);
+export function hasBudget(mk) {
+  const b = budgetFor(mk);
   return b.mode === 'total' ? +b.total > 0 : catLimits(b).some(v => v > 0);
 }
-export function totalBudgetEUR() {
-  const b = S.settings.budget;
+export function totalBudgetEUR(mk) {
+  const b = budgetFor(mk);
   if (b.mode === 'total') return curToEur(+b.total || 0, b.currency);
   return curToEur(catLimits(b).reduce((a, v) => a + v, 0), b.currency);
 }
-export function catBudgetEUR(id) {
-  const b = S.settings.budget;
+export function catBudgetEUR(id, mk) {
+  const b = budgetFor(mk);
   if (b.mode !== 'category' || isExcluded(id)) return 0;
-  const v = +b.perCategory[id] || 0;
+  const v = +(b.perCategory || {})[id] || 0;
   return v ? curToEur(v, b.currency) : 0;
 }
 

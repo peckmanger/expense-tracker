@@ -109,7 +109,7 @@ export async function buildReportPDF(d) {
   // ---- 6 months ----
   doc.section('Last 6 months', 140);
   doc.ensure(140); ctx = doc.ctx;
-  bars(ctx, { x: M, y: doc.y, w: PW - 2 * M, h: 120, values: d.months.map(m => m.value), labels: d.months.map(m => m.label), color: C.blue, colors: d.months.map((m, i) => i === d.months.length - 1 ? C.blue : (d.budget && m.value > d.budget ? '#ff8a77' : '#9cc9ff')), ref: d.budget || null, fmt: d.fmtShort, valueLabels: d.months.map(m => m.valueStr) });
+  bars(ctx, { x: M, y: doc.y, w: PW - 2 * M, h: 120, values: d.months.map(m => m.value), labels: d.months.map(m => m.label), color: C.blue, colors: d.months.map((m, i) => i === d.months.length - 1 ? C.blue : (m.budget && m.value > m.budget ? '#ff8a77' : '#9cc9ff')), ref: d.budget || null, fmt: d.fmtShort, valueLabels: d.months.map(m => m.valueStr) });
   doc.y += 150;
 
   // ---- top expenses ----
