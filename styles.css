@@ -390,3 +390,8 @@ button:disabled { opacity: .3; }
 .hero-amt .joe, .big .joe { filter: blur(11px); }
 .hero .joe { opacity: .9; }
 label.mrow { cursor: pointer; }
+
+/* travel currency: small notes of amounts recorded in other currencies */
+.fx-note { font-size: 12px; font-weight: 400; color: var(--text2); margin-top: 1px; }
+.day-h span { text-align: right; }
+.hero-fx { color: #9fb3c8; margin: -2px 0 4px; }
