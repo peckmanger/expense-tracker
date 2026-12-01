@@ -41,7 +41,7 @@ export async function buildReportPDF(d) {
   ctx.fillStyle = C.blue; rr(ctx, M, 34, 22, 3, 1.5); ctx.fill();
   txt(ctx, 'EXPENSE REPORT', M, 56, { size: 8.5, weight: 600, color: C.muted });
   txt(ctx, d.month, M, 88, { size: 30, weight: 700 });
-  txt(ctx, `Shown in ${d.currency} · generated ${d.generated}`, M, 106, { size: 9.5, color: C.muted });
+  txt(ctx, `Shown in ${d.currency}${d.foreignNote ? ` (${d.foreignNote})` : ''} · generated ${d.generated}`, M, 106, { size: 9.5, color: C.muted, max: PW - 2 * M - 190 });
   if (d.headline) {
     ctx.font = `600 10.5px ${FONT}`;
     const hw = ctx.measureText(d.headline).width + 22;
@@ -116,13 +116,15 @@ export async function buildReportPDF(d) {
   if (d.top.length) {
     doc.section('Biggest expenses', 44);
     for (const t of d.top) {
-      doc.ensure(22); ctx = doc.ctx;
+      doc.ensure(31); ctx = doc.ctx;
       txt(ctx, t.date, M, doc.y + 10, { size: 9.5, color: C.muted });
       txt(ctx, t.title, M + 62, doc.y + 10, { size: 10, weight: 500, max: 250 });
       txt(ctx, t.cat, M + 330, doc.y + 10, { size: 9.5, color: C.muted, max: 120 });
       txt(ctx, t.value, PW - M, doc.y + 10, { size: 10, weight: 600, align: 'right' });
-      ctx.fillStyle = C.line; ctx.fillRect(M, doc.y + 17, PW - 2 * M, .6);
-      doc.y += 22;
+      const ex = t.orig ? 9 : 0;
+      if (t.orig) txt(ctx, t.orig, PW - M, doc.y + 20, { size: 8, color: C.muted, align: 'right' });
+      ctx.fillStyle = C.line; ctx.fillRect(M, doc.y + 17 + ex, PW - 2 * M, .6);
+      doc.y += 22 + ex;
     }
     doc.y += 14;
   }
@@ -155,15 +157,18 @@ export async function buildReportPDF(d) {
       ctx.fillStyle = C.card; rr(ctx, M, doc.y, PW - 2 * M, 20, 6); ctx.fill();
       txt(ctx, g.label, M + 8, doc.y + 13.5, { size: 9.5, weight: 700 });
       txt(ctx, g.sumStr, PW - M - 8, doc.y + 13.5, { size: 9.5, weight: 700, align: 'right' });
+      if (g.sumNote) { ctx.font = `700 9.5px ${FONT}`; txt(ctx, g.sumNote, PW - M - 18 - ctx.measureText(g.sumStr).width, doc.y + 13.5, { size: 8, color: C.muted, align: 'right', max: 240 }); }
       doc.y += 24;
       for (const t of g.items) {
-        doc.ensure(19); ctx = doc.ctx;
+        const ex = t.orig ? 8 : 0;
+        doc.ensure(19 + ex); ctx = doc.ctx;
         txt(ctx, t.title, M + 8, doc.y + 10, { size: 9.5, weight: 500, max: colCat - M - 18 });
         txt(ctx, t.cat, colCat, doc.y + 10, { size: 9, color: C.muted, max: colAcct - colCat - 10 });
         txt(ctx, t.acct, colAcct, doc.y + 10, { size: 9, color: C.muted, max: 70 });
         txt(ctx, t.value, PW - M - 8, doc.y + 10, { size: 9.5, weight: 600, align: 'right', max: 105 });
-        ctx.fillStyle = C.line; ctx.fillRect(M + 8, doc.y + 16, PW - 2 * M - 16, .5);
-        doc.y += 19;
+        if (t.orig) txt(ctx, t.orig, PW - M - 8, doc.y + 19, { size: 7.5, color: C.muted, align: 'right', max: 105 });
+        ctx.fillStyle = C.line; ctx.fillRect(M + 8, doc.y + 16 + ex, PW - 2 * M - 16, .5);
+        doc.y += 19 + ex;
       }
       doc.y += 6;
     }

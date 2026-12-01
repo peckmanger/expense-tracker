@@ -5,7 +5,7 @@ import {
   S, defaults, load, saveSettings, upsert, remove, uid, today, curMonth, addMonthsKey, addDays, daysInMonth, monthName,
   fmtDate, parseAmount, round2, money, dispCur, fmtE, toDisp, curToEur, eurToCur, eurOf, cat, catsOf, accounts,
   monthStats, byCategory, topN, hasBudget, totalBudgetEUR, catBudgetEUR, advance, monthlyEquivalentEUR, freqLabel, pad,
-  PALETTE, sortTx, acct, SHEET_HEAD, SHEET_TAIL, sheetKey, exportCur, exportCurSetting, toExport, fmtX, esc, rate,
+  PALETTE, sortTx, acct, SHEET_HEAD, SHEET_TAIL, sheetKey, exportCur, exportCurSetting, toExport, fmtX, esc, rate, entryCur, foreignNote, monthTx,
 } from './store.js';
 import {
   renderTab, renderPage, tabBar, vTxList, sTx, sBudget, sRecurring, sGoal, sGoalAdd, sAccount, sCategory, sFilter,
@@ -103,11 +103,8 @@ async function resolvePending() {
 function updateConvHint() {
   const el = $('convHint'); if (!el) return;
   const amt = parseAmount(val('amount')), cur = val('currency');
-  if (!amt || cur === 'EUR') { el.textContent = cur === 'EUR' ? '' : ' '; return; }
-  const eur = curToEur(amt, cur);
-  const parts = [`≈ ${money(eur, 'EUR')}`];
-  if (dispCur() !== 'EUR' && dispCur() !== cur) parts.push(fmtE(eur));
-  el.textContent = parts.join(' · ') + (val('date') && val('date') < today() ? ' · exact rate for that day is used on save' : '');
+  if (!amt || cur === dispCur()) { el.textContent = cur === dispCur() ? '' : ' '; return; }
+  el.textContent = `≈ ${fmtE(curToEur(amt, cur))}` + (val('date') && val('date') < today() ? ' · exact rate for that day is used on save' : '');
 }
 
 // ---------------------------------------------------------------- recurring
@@ -156,7 +153,7 @@ const monthFileName = mk => `Expense-tracker-${monthName(mk).replace(/\s+/g, '-'
 
 // Monthly summary sheet, matching the user's template: Month, the fixed categories through Sports,
 // any other categories, a column with an empty header (always there), then Subscription, Travel,
-// Housing Cost, Other. One row per month, amounts in the export currency (EUR unless changed), blank where nothing was spent.
+// Housing Cost, Other. One row per month, amounts in the default currency, blank where nothing was spent.
 function sheetColumns() {
   const slot = name => ({ name, ids: [] });
   const head = new Map(SHEET_HEAD.map(n => [n.toLowerCase(), slot(n)]));
@@ -278,7 +275,7 @@ async function readImportFiles(files) {
         if (!mk) { badRows++; continue; }
         if (mk > curMonth()) { futureSkipped++; continue; }
         const date = mk === curMonth() ? today() : `${mk}-${pad(daysInMonth(mk))}`;
-        // Amounts are in the export currency (EUR unless changed), the same as the exported sheet.
+        // Amounts are in the default currency, the same as the exported sheet.
         const xc = exportCurSetting(), xr = rate(xc);
         if (xc !== 'EUR' && !xr) throw new Error(`No ${xc} exchange rate yet. Go online and try again.`);
         for (const [name, amt] of cells) out.push({ date, eur: xc === 'EUR' ? amt : round2(amt / xr), catName: sheetCat(name), acctName: '', note: `${monthName(mk)} total`, amount: amt, currency: xc, month: mk });
@@ -376,7 +373,7 @@ csvInput.addEventListener('change', async () => {
   importFromWelcome = false;
 });
 
-// Make sure the export currency's rate is loaded before building a file with it.
+// Make sure the default currency's rate is loaded before building a file with it.
 async function ensureExportRate() {
   const c = exportCurSetting();
   if (c !== 'EUR' && !fx.rates()[c]) { try { await fx.refresh([c]); } catch (e) { /* offline: falls back to EUR */ } }
@@ -409,18 +406,21 @@ function reportData(mk) {
   const busiest = daily.reduce((bi, v, i) => (v > daily[bi] ? i : bi), 0);
   const zero = daily.slice(0, daysUsed).filter(v => v === 0).length;
   const months = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5)).map(k => { const v = monthStats(k, true).spent; return { label: monthName(k, 'short', false), value: v, valueStr: v ? fmtX(v, { compact: true }) : '' }; });
+  // Entries recorded in another currency (e.g. while travelling) keep a small note with the original amount.
+  const xc = exportCur(), orig = t => (t.currency !== xc ? money(t.amount, t.currency) : '');
   const monthExp = S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk)).sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
   const all = [];
   for (const t of monthExp) {
     let g = all[all.length - 1];
-    if (!g || g.key !== t.date) all.push(g = { key: t.date, label: fmtDate(t.date, { weekday: 'short', day: 'numeric', month: 'short' }), sum: 0, items: [] });
+    if (!g || g.key !== t.date) all.push(g = { key: t.date, label: fmtDate(t.date, { weekday: 'short', day: 'numeric', month: 'short' }), sum: 0, items: [], tx: [] });
     g.sum += eurOf(t);
     const c = cat(t.categoryId);
-    g.items.push({ title: t.note || c.name, cat: `${c.icon} ${c.name}`, acct: (acct(t.accountId) || {}).name || '', value: fmtX(eurOf(t)) + (t.currency !== exportCur() ? ` (${money(t.amount, t.currency)})` : '') });
+    g.tx.push(t);
+    g.items.push({ title: t.note || c.name, cat: `${c.icon} ${c.name}`, acct: (acct(t.accountId) || {}).name || '', value: fmtX(eurOf(t)), orig: orig(t) });
   }
-  all.forEach(g => { g.sumStr = fmtX(g.sum); });
+  all.forEach(g => { g.sumStr = fmtX(g.sum); g.sumNote = foreignNote(g.tx, xc); delete g.tx; });
   const top = S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk)).sort((a, b) => eurOf(b) - eurOf(a)).slice(0, 10)
-    .map(t => ({ date: fmtDate(t.date, { day: 'numeric', month: 'short' }), title: t.note || cat(t.categoryId).name, cat: `${cat(t.categoryId).icon} ${cat(t.categoryId).name}`, value: fmtX(eurOf(t)) + (t.currency !== exportCur() ? ` (${money(t.amount, t.currency)})` : '') }));
+    .map(t => ({ date: fmtDate(t.date, { day: 'numeric', month: 'short' }), title: t.note || cat(t.categoryId).name, cat: `${cat(t.categoryId).icon} ${cat(t.categoryId).name}`, value: fmtX(eurOf(t)), orig: orig(t) }));
   const rec = S.recur.filter(r => r.active && r.type === 'expense').sort((a, b) => monthlyEquivalentEUR(b) - monthlyEquivalentEUR(a));
   const recMonthly = rec.reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
   return {
@@ -441,6 +441,7 @@ function reportData(mk) {
     daily, dailyBudget: hasB ? B / dim : null,
     dailyNote: m.spent ? `Busiest day: ${fmtDate(`${mk}-${pad(busiest + 1)}`, { weekday: 'short', day: 'numeric', month: 'short' })} (${fmtX(daily[busiest])}). ${zero} day${zero === 1 ? '' : 's'} with no spending.${hasB ? ` Dashed line = even daily share of your budget (${fmtX(B / dim)}).` : ''}` : 'No spending recorded this month.',
     months, budget: hasB ? B : 0, fmtShort: v => fmtX(v, { compact: true }),
+    foreignNote: foreignNote(monthExp, xc),
     top, all, allTotal: `${monthExp.length} expense${monthExp.length === 1 ? '' : 's'} · total ${fmtX(m.spent)}`,
     recurring: rec.map(r => ({ name: r.name, freq: freqLabel(r.frequency) + (r.isSub ? ' · subscription' : ''), amount: money(r.amount, r.currency) })),
     recurringTotal: rec.length ? `≈ ${fmtX(recMonthly)} per month · ${fmtX(recMonthly * 12, { whole: true })} per year` : '',
@@ -474,7 +475,7 @@ function applyTheme() {
 // ---------------------------------------------------------------- drafts
 function newTxDraft() {
   const st = S.settings;
-  return { type: 'expense', amount: '', currency: st.defaultCurrency, categoryId: '', accountId: st.defaultAccount || (accounts()[0] || {}).id, date: today(), note: '' };
+  return { type: 'expense', amount: '', currency: entryCur(), categoryId: '', accountId: st.defaultAccount || (accounts()[0] || {}).id, date: today(), note: '' };
 }
 function captureDraft() {
   const d = S.draft; if (!d) return;
@@ -725,7 +726,7 @@ const A = {
     const c = el.dataset.v, st = S.settings;
     if (st.currencies.includes(c)) {
       if (c === st.defaultCurrency) return toast('That is your default currency');
-      if (c === exportCurSetting()) return toast('That is your export currency');
+      if (c === S.settings.travelCurrency && S.settings.travelOn) return toast('That is your travel currency');
       st.currencies = st.currencies.filter(x => x !== c);
     } else {
       st.currencies.push(c);
@@ -784,7 +785,7 @@ const A = {
 
   // welcome
   async finishWelcome() {
-    const cur = val('cur') || 'GBP', b = round2(parseAmount(val('budget')));
+    const cur = val('cur') || 'EUR', b = round2(parseAmount(val('budget')));
     const st = S.settings;
     st.defaultCurrency = cur;
     st.currencies = [...new Set([cur, 'EUR', 'GBP', 'USD'])];
@@ -832,12 +833,15 @@ document.addEventListener('change', async e => {
     await saveSettings();
     if (!fx.rates()[el.value]) { try { await fx.refresh([el.value]); } catch (err) { /* offline */ } }
     render(); toast(`Showing amounts in ${el.value}`);
-  } else if (k === 'exportCurrency') {
-    S.settings.exportCurrency = el.value;
-    if (!S.settings.currencies.includes(el.value)) S.settings.currencies.push(el.value);
+  } else if (k === 'travelOn' || k === 'travelCurrency') {
+    const st = S.settings;
+    if (k === 'travelOn') st.travelOn = el.checked; else { st.travelCurrency = el.value; st.travelOn = true; }
+    if (!st.travelCurrency || st.travelCurrency === st.defaultCurrency) st.travelCurrency = st.currencies.find(c => c !== st.defaultCurrency) || 'USD';
+    if (!st.currencies.includes(st.travelCurrency)) st.currencies.push(st.travelCurrency);
     await saveSettings();
-    if (!fx.rates()[el.value]) { try { await fx.refresh([el.value]); } catch (err) { /* offline */ } }
-    render(); toast(`Exports in ${el.value}`);
+    if (st.travelOn && !fx.rates()[st.travelCurrency]) { try { await fx.refresh([st.travelCurrency]); } catch (err) { /* offline */ } }
+    render();
+    toast(st.travelOn ? `✈️ Travel currency: ${st.travelCurrency}` : 'Travel currency off', { sub: st.travelOn ? `New expenses start in ${st.travelCurrency}. Totals stay in ${st.defaultCurrency}.` : `New expenses start in ${st.defaultCurrency}. Earlier entries keep their original amounts.` });
   } else if (k === 'reportMonth') { S.ui.reportMonth = el.value; render(); }
   else if (k === 'joeMode') {
     S.settings.joeMode = el.checked; await saveSettings(); render();
@@ -858,7 +862,7 @@ $('restoreInput').addEventListener('change', async e => {
     await db.bulkPut('recurring', data.recurring || []);
     await db.bulkPut('goals', data.goals || []);
     await db.kvSet('settings', { ...data.settings, onboarded: true, lastCsvPromptMonth: curMonth() });
-    await load(); applyTheme(); render(); toast('Backup restored');
+    await load(); await migrateCurrencies(); applyTheme(); render(); toast('Backup restored');
   } catch (err) { toast('Restore failed', { sub: String(err.message || err) }); }
 });
 
@@ -875,6 +879,22 @@ document.addEventListener('visibilitychange', async () => {
 });
 window.addEventListener('online', async () => { if (await resolvePending()) render(); });
 
+// ---------------------------------------------------------------- settings migration
+// The separate export currency (EUR unless changed) became the default currency, which is now used
+// both on screen and in exports. If something else was shown on screen before, it becomes the
+// travel currency, switched off, so it's one tap to get it back.
+async function migrateCurrencies() {
+  const st = S.settings;
+  if (!('exportCurrency' in st) && 'travelOn' in st) return;
+  const shown = st.defaultCurrency, def = st.exportCurrency || 'EUR';
+  delete st.exportCurrency;
+  st.defaultCurrency = def;
+  st.travelOn = false;
+  st.travelCurrency = shown && shown !== def ? shown : (st.travelCurrency || 'USD');
+  for (const c of [def, st.travelCurrency]) if (!st.currencies.includes(c)) st.currencies.push(c);
+  await saveSettings();
+}
+
 // ---------------------------------------------------------------- boot
 async function boot() {
   await load();
@@ -887,6 +907,7 @@ async function boot() {
     first = true;
   }
   if (!S.settings.onboarded) first = true;
+  await migrateCurrencies();
   applyTheme();
   render();
   try { await fx.init(S.settings.currencies); } catch (e) { /* offline */ }

@@ -56,8 +56,8 @@ export function defaults() {
   const accts = [['Current account', '🏦'], ['Credit card', '💳'], ['Cash', '💵'], ['Savings', '🐷']]
     .map(([name, icon], i) => ({ id: id(), name, icon, openingEUR: 0, order: i }));
   const settings = {
-    defaultCurrency: 'GBP', exportCurrency: 'EUR', currencies: ['GBP', 'EUR', 'USD'], theme: 'auto',
-    budget: { mode: 'total', total: 0, perCategory: {}, currency: 'GBP' },
+    defaultCurrency: 'EUR', travelOn: false, travelCurrency: 'USD', currencies: ['EUR', 'GBP', 'USD'], theme: 'auto',
+    budget: { mode: 'total', total: 0, perCategory: {}, currency: 'EUR' },
     lastCsvPromptMonth: null, defaultAccount: accts[0].id, createdAt: Date.now(), joeMode: false,
   };
   return { cats, accts, settings };
@@ -145,13 +145,32 @@ export function fmtE(eur, opts) {
   const r = rate(dispCur());
   return r ? money(eur * r, dispCur(), opts) : money(eur, 'EUR', opts);
 }
-// ---------- export currency ----------
-// CSV and PDF exports use their own currency (EUR unless changed), independent of the display currency.
-// Falls back to EUR when the rate for the chosen currency hasn't loaded yet.
-export const exportCurSetting = () => (S.settings && S.settings.exportCurrency) || 'EUR';
+// ---------- exports ----------
+// CSV and PDF exports use the default currency, the same as the app.
+// Falls back to EUR when the rate for the default currency hasn't loaded yet.
+export const exportCurSetting = () => dispCur();
 export const exportCur = () => (rate(exportCurSetting()) ? exportCurSetting() : 'EUR');
 export const toExport = eur => eur * (rate(exportCur()) || 1);
 export const fmtX = (eur, opts) => money(toExport(eur), exportCur(), opts);
+// ---------- travel currency ----------
+// While travel mode is on, new expenses start in the travel currency. Totals always stay in the
+// default currency. Every entry keeps the amount and currency it was recorded in for good, so the
+// small "originally" notes stay after travel mode is turned off or switched to another currency.
+export const travelCur = () => (S.settings && S.settings.travelOn && S.settings.travelCurrency && S.settings.travelCurrency !== dispCur() ? S.settings.travelCurrency : null);
+export const entryCur = () => travelCur() || dispCur();
+// Original amounts per currency for the entries not recorded in `cur` (the default currency).
+export function foreignSums(list, cur = dispCur()) {
+  const m = {};
+  for (const t of list) if (t.currency && t.currency !== cur) m[t.currency] = (m[t.currency] || 0) + (+t.amount || 0);
+  return Object.entries(m).sort((a, b) => a[0].localeCompare(b[0]));
+}
+// e.g. "incl. USD $420.00 · GBP £35.00". Empty when everything was recorded in `cur`.
+export function foreignNote(list, cur) {
+  const f = foreignSums(list, cur);
+  return f.length ? 'incl. ' + f.map(([c, v]) => `${c} ${money(v, c)}`).join(' · ') : '';
+}
+// Expenses of a month that count towards spending (all = true also takes excluded categories).
+export const monthTx = (mk, all = false) => S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk) && (all || counted(t)));
 // ---------- Joe Mode ----------
 // When on, every *total* is replaced by a blurred placeholder. The real number is never put
 // in the page, so the blur can't give away how big it is. Single entries stay visible.

@@ -4,6 +4,7 @@ import {
   monthName, fmtDate, dayLabel, daysBetween, startOfWeek, money, dispCur, fmtE, toDisp, eurToCur, curToEur, eurOf, rate,
   cat, acct, catsOf, accounts, sumRange, monthStats, byCategory, topN, accountBalanceEUR, hasBudget, counted,
   totalBudgetEUR, catBudgetEUR, monthlyEquivalentEUR, occurrences, freqLabel, ymd, fmtT, fmtAxis, joe, spentByAccount,
+  travelCur, foreignNote, monthTx,
 } from './store.js';
 import { lineChart, barChart, donut } from './charts.js';
 import * as fx from './fx.js';
@@ -38,6 +39,7 @@ export const I = {
   info: sv('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.6v.1"/>'),
   card: sv('<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h3"/>'),
   eyeOff: sv('<path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c5 0 8.5 4.5 9.5 7a13 13 0 0 1-2.9 4.1M6.5 6.6C4.4 8 3 10.2 2.5 12c1 2.5 4.5 7 9.5 7a9.6 9.6 0 0 0 4.6-1.2"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>'),
+  plane: sv('<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>'),
   piggy: sv('<path d="M5 11a7 6 0 0 1 12.5-3.5L20 7v4l1 .5V14l-2 .5a7 6 0 0 1-2.5 3V20h-3v-1.5a8 8 0 0 1-3 0V20h-3v-2.6A6 6 0 0 1 5 11z"/><circle cx="15.5" cy="10.5" r=".7"/>'),
 };
 
@@ -63,6 +65,9 @@ const changeBadge = (chg, invert = true, cls = '') => {
 };
 const compact = v => fmtAxis(v);        // chart axes (plain text)
 const compactT = v => fmtT(v, { compact: true }); // compact totals in HTML
+// Small line under a total listing what was recorded in other currencies (e.g. while travelling).
+// Hidden in Joe Mode, because it would give the total away.
+const fxNote = (list, cls = 'fx-note') => { const n = joe() ? '' : foreignNote(list); return n ? `<div class="${cls}">${esc(n)}</div>` : ''; };
 
 export function txRow(t) {
   const c = cat(t.categoryId), a = acct(t.accountId);
@@ -134,10 +139,11 @@ export function vHome() {
   const recent = S.tx.slice(0, 5);
 
   return `
-  ${header('My Finances', { eyebrow: new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }), right: iconBtn(I.gear, 'tab', 'data-v="more" aria-label="Settings"') })}
+  ${header('My Finances', { eyebrow: new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) + (travelCur() ? ` · ✈️ ${travelCur()}` : ''), right: iconBtn(I.gear, 'tab', 'data-v="more" aria-label="Settings"') })}
   <section class="hero">
     <div class="hero-top"><span>Spent in ${monthName(mk, 'long', false)}</span>${chg != null ? `<span class="hero-chg ${chg <= 0 ? 'good' : 'bad'}">${chg <= 0 ? '↓' : '↑'} ${Math.abs(Math.round(chg * 100))}% vs last month</span>` : ''}</div>
     <div class="hero-amt">${fmtT(m.spent)}</div>
+    ${fxNote(monthTx(mk), 'fx-note hero-fx')}
     <div class="hero-sub">${hasB ? (left >= 0 ? `<b class="g">${fmtT(left)}</b> left of ${fmtT(B, { whole: true })} budget` : `<b class="r">${fmtT(-left)}</b> over your ${fmtT(B, { whole: true })} budget`) : `<button class="link-light" data-a="editBudget">Set a monthly budget →</button>`}</div>
     <div class="hero-chart">${chart}</div>
     ${seg([['1M', '1M'], ['3M', '3M'], ['6M', '6M'], ['1Y', '1Y']], range, 'homeRange', 'seg-dark')}
@@ -198,12 +204,12 @@ export function vTxList() {
   if (!list.length) return S.tx.some(t => t.type === 'expense') ? empty('🔍', 'No matches', 'Try a different search or filter.') : empty('🧾', 'No transactions yet', 'Tap the + button to add your first expense.');
   const out = [];
   const spent = list.reduce((a, t) => a + eurOf(t), 0);
-  out.push(`<div class="list-sum muted small">${list.length} expense${list.length === 1 ? '' : 's'} · ${fmtT(spent)}</div>`);
+  out.push(`<div class="list-sum muted small">${list.length} expense${list.length === 1 ? '' : 's'} · ${fmtT(spent)}${fxNote(list)}</div>`);
   let shown = 0, curDate = null, group = [];
   const flush = () => {
     if (!group.length) return;
     const sum = group.reduce((a, t) => a + eurOf(t), 0);
-    out.push(`<section class="card day"><div class="day-h"><b>${dayLabel(curDate)}</b><span>${fmtT(sum)}</span></div>${group.map(txRow).join('')}</section>`);
+    out.push(`<section class="card day"><div class="day-h"><b>${dayLabel(curDate)}</b><span>${fmtT(sum)}${fxNote(group)}</span></div>${group.map(txRow).join('')}</section>`);
     group = [];
   };
   for (const t of list) {
@@ -243,7 +249,7 @@ export function vBudgets() {
       <div class="row-sb"><span class="muted">Monthly budget${mode === 'category' ? ' · by category' : ''}</span><button class="txt-btn" data-a="editBudget">Edit</button></div>
       <div class="row-sb baseline"><span class="big">${fmtT(B, { whole: true })}</span><span class="${left >= 0 ? 'g' : 'r'} strong">${fmtT(Math.abs(left))} ${left >= 0 ? 'left' : 'over'}</span></div>
       ${bar(used * 100, barColor)}
-      <div class="row-sb muted small"><span>Spent ${fmtT(m.spent)}</span><span>${Math.round(used * 100)}%${isCur ? ` · day ${dayN} of ${dim}` : ''}</span></div>
+      <div class="row-sb muted small"><span>Spent ${fmtT(m.spent)}${fxNote(monthTx(mk))}</span><span>${Math.round(used * 100)}%${isCur ? ` · day ${dayN} of ${dim}` : ''}</span></div>
     </section>`;
   }
 
@@ -422,13 +428,14 @@ export function vMore() {
   </section>
   <h2 class="sec">Preferences</h2>
   <section class="card list">
-    ${moreRow(I.globe, 'Currencies', 'Default and available currencies', 'push', st.defaultCurrency, 'data-v="currencies"')}
+    ${moreRow(I.globe, 'Currencies', 'Default, travel and available currencies', 'push', st.defaultCurrency, 'data-v="currencies"')}
+    <label class="mrow static"><span class="mic">${I.plane}</span><span class="grow"><span class="t1">Travel currency${travelCur() ? ` · ${travelCur()}` : ''}</span><span class="t2">New expenses start in ${esc(st.travelCurrency || 'USD')}. Totals stay in ${st.defaultCurrency}.</span></span><input type="checkbox" class="switch" data-change="travelOn" ${travelCur() ? 'checked' : ''}></label>
     <div class="mrow static"><span class="mic">${I.moon}</span><span class="grow"><span class="t1">Appearance</span></span>${seg([['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], st.theme, 'theme', 'seg-sm')}</div>
     <label class="mrow static"><span class="mic">${I.eyeOff}</span><span class="grow"><span class="t1">Joe Mode</span><span class="t2">Blur all totals so you can spend guilt-free. Everything is still tracked and exported.</span></span><input type="checkbox" class="switch" data-change="joeMode" ${st.joeMode ? 'checked' : ''}></label>
   </section>
   <h2 class="sec">Reports & data</h2>
   <section class="card list">
-    ${moreRow(I.doc, 'Monthly reports', `PDF summary or CSV export (${st.exportCurrency || 'EUR'})`, 'push', '', 'data-v="reports"')}
+    ${moreRow(I.doc, 'Monthly reports', `PDF summary or CSV export (${st.defaultCurrency})`, 'push', '', 'data-v="reports"')}
     ${moreRow(I.up, 'Import CSV exports', 'Monthly summary tables or all-expenses CSVs — adds missing categories', 'importCsv')}
     ${moreRow(I.down, 'Back up all data', 'Save a .json file to Files / iCloud Drive', 'backup')}
     ${moreRow(I.up, 'Restore from backup', 'Replaces everything on this device', 'restore')}
@@ -605,9 +612,14 @@ export function vCurrencies() {
   return `${header('Currencies', { back: true })}
   <section class="card list">
     <label class="field"><span>Default currency</span><select data-change="defaultCurrency">${st.currencies.map(c => `<option value="${c}" ${c === st.defaultCurrency ? 'selected' : ''}>${c} · ${esc(curName(c))}</option>`).join('')}</select></label>
-    <label class="field"><span>Export currency</span><select data-change="exportCurrency">${[...new Set(['EUR', ...st.currencies])].map(c => `<option value="${c}" ${c === (st.exportCurrency || 'EUR') ? 'selected' : ''}>${c} · ${esc(curName(c))}</option>`).join('')}</select></label>
   </section>
-  <p class="hint">Everything is shown in your default currency. Behind the scenes each entry is also stored in EUR using the exchange rate of its date. Monthly summary CSVs and PDF reports use the export currency (EUR unless you change it), and monthly summary tables you import are read in it too. The All expenses CSV always stays in EUR, so it restores exactly.</p>
+  <p class="hint">Everything is shown in your default currency, including PDF reports and monthly summary CSVs, and monthly summary tables you import are read in it too. Behind the scenes each entry is also stored in EUR using the exchange rate of its date. The All expenses CSV always stays in EUR, so it restores exactly.</p>
+  <h2 class="sec">Travelling</h2>
+  <section class="card list">
+    <label class="field"><span>Travel currency</span><input type="checkbox" class="switch" data-change="travelOn" ${travelCur() ? 'checked' : ''}></label>
+    <label class="field"><span>Currency</span><select data-change="travelCurrency">${st.currencies.filter(c => c !== st.defaultCurrency).map(c => `<option value="${c}" ${c === st.travelCurrency ? 'selected' : ''}>${c} · ${esc(curName(c))}</option>`).join('')}</select></label>
+  </section>
+  <p class="hint">While it's on, new expenses start in the travel currency. Totals, budgets and reports stay in ${st.defaultCurrency}, with a small note of the amounts you recorded in other currencies. Each expense keeps its original amount for good, so the notes stay after you turn this off or switch to another currency.</p>
   <h2 class="sec">Available when adding</h2>
   <div class="search">${I.search}<input id="curSearch" type="search" placeholder="Search currencies…" value="${esc(S.ui.curSearch)}"></div>
   <section class="card" id="curList">${list.map(([c, n]) => { const on = st.currencies.includes(c); const r = rate(c);
@@ -623,14 +635,14 @@ export function vReports() {
   return `${header('Reports', { back: true })}
   <section class="card list"><label class="field"><span>Month</span><select data-change="reportMonth">${months.map(k => `<option value="${k}" ${k === mk ? 'selected' : ''}>${monthName(k)}</option>`).join('')}</select></label></section>
   <section class="card">
-    <div class="ov"><div><span class="muted small">Spent</span><b>${fmtT(m.spent, { whole: true })}</b></div><div><span class="muted small">Per day</span><b>${fmtT(m.spent / days)}</b></div><div><span class="muted small">Expenses</span><b>${m.count}</b></div></div>
+    <div class="ov"><div><span class="muted small">Spent</span><b>${fmtT(m.spent, { whole: true })}</b>${fxNote(monthTx(mk))}</div><div><span class="muted small">Per day</span><b>${fmtT(m.spent / days)}</b></div><div><span class="muted small">Expenses</span><b>${m.count}</b></div></div>
   </section>
   <button class="btn-primary" data-a="makePdf" data-v="${mk}">${I.doc} Create PDF report</button>
   <button class="btn-secondary" data-a="makeCsv" data-v="${mk}">${I.down} Monthly summary CSV</button>
-  <p class="hint">The PDF covers spending, budget, categories and daily pattern, then lists the biggest expenses and every expense by date. The monthly summary CSV has a Month column, one column per category and a single row with ${monthName(mk)}'s totals in ${S.settings.exportCurrency || 'EUR'}.</p>
+  <p class="hint">The PDF covers spending, budget, categories and daily pattern, then lists the biggest expenses and every expense by date. The monthly summary CSV has a Month column, one column per category and a single row with ${monthName(mk)}'s totals in ${S.settings.defaultCurrency}. Amounts recorded in other currencies are shown in the PDF as small notes; the CSV only has ${S.settings.defaultCurrency}.</p>
   <h2 class="sec">All months</h2>
   <button class="btn-secondary" data-a="makeMonthsCsv">${I.down} Monthly summary CSV, all months</button>
-  <p class="hint">The same table with one row per month, from your first expense until this month. You can fill in this table for past months (amounts in ${S.settings.exportCurrency || 'EUR'}) and import it under More → Import CSV exports: each filled cell becomes one entry for that category, dated the last day of the month.</p>
+  <p class="hint">The same table with one row per month, from your first expense until this month. You can fill in this table for past months (amounts in ${S.settings.defaultCurrency}) and import it under More → Import CSV exports: each filled cell becomes one entry for that category, dated the last day of the month.</p>
   <h2 class="sec">All expenses</h2>
   <button class="btn-secondary" data-a="makeAllCsv">${I.down} All expenses CSV</button>
   <p class="hint">Every expense ever recorded, one per row (date, amount in EUR, category, description, account, original amount and currency). This is the best file to keep as a backup — importing it under More → Import CSV exports brings everything back exactly.</p>`;
@@ -668,7 +680,7 @@ export function sTx(d) {
     ${!d.id ? `<label class="field"><span>Repeat</span><select name="repeat" data-change="repeat"><option value="never">Never</option><option value="weekly">Every week</option><option value="monthly">Every month</option><option value="yearly">Every year</option></select></label>
     <label class="field sub-row" hidden><span>It's a subscription</span><input type="checkbox" name="isSub" class="switch"></label>` : ''}
   </div>
-  ${d.id && d.rate && d.currency !== 'EUR' ? `<p class="hint">Stored as €${(d.eur || 0).toFixed(2)} · 1 EUR = ${d.rate} ${d.currency} (${d.rateDate || d.date})</p>` : ''}
+  ${d.id && d.rate && d.currency !== dispCur() && typeof d.eur === 'number' ? `<p class="hint">Counts as ${fmtE(d.eur)}${d.currency !== 'EUR' ? ` · 1 EUR = ${d.rate} ${d.currency} (${d.rateDate || d.date})` : ''}</p>` : ''}
   <button class="btn-primary" data-a="saveTx">${d.id ? 'Save changes' : 'Add expense'}</button>
   ${d.id ? `<button class="btn-danger" data-a="deleteTx">Delete expense</button>` : ''}`;
 }
@@ -777,7 +789,7 @@ export function sWelcome() {
     <h2>Welcome</h2>
     <p class="muted">Your expenses stay on this iPhone. Nothing is uploaded, so anyone else who opens this link sees an empty app.</p>
     <div class="card list form">
-      <label class="field"><span>Main currency</span><select name="cur">${CURRENCIES.map(([c, n]) => `<option value="${c}" ${c === 'GBP' ? 'selected' : ''}>${c} · ${esc(n)}</option>`).join('')}</select></label>
+      <label class="field"><span>Main currency</span><select name="cur">${CURRENCIES.map(([c, n]) => `<option value="${c}" ${c === 'EUR' ? 'selected' : ''}>${c} · ${esc(n)}</option>`).join('')}</select></label>
       <label class="field"><span>Monthly budget</span><input name="budget" class="num" inputmode="decimal" placeholder="optional"></label>
     </div>
     ${!standalone ? `<p class="hint">📲 For the best experience: Safari → Share → <b>Add to Home Screen</b>, then open it from the icon. Data saved in a Safari tab is kept separately from the Home Screen app.</p>` : ''}
