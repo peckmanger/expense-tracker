@@ -461,7 +461,7 @@ export function vMore() {
   <h2 class="sec">Reports & data</h2>
   <section class="card list">
     ${moreRow(I.doc, 'Monthly reports', `PDF summary or CSV export (${st.defaultCurrency})`, 'push', '', 'data-v="reports"')}
-    ${moreRow(I.up, 'Import CSV exports', 'Monthly summary tables or all-expenses CSVs — adds missing categories', 'importCsv')}
+    ${moreRow(I.up, 'Import CSV exports', 'Monthly summary tables or the All data CSV — adds what is missing', 'importCsv')}
     ${moreRow(I.down, 'Back up all data', 'Save a .json file to Files / iCloud Drive', 'backup')}
     ${moreRow(I.up, 'Restore from backup', 'Replaces everything on this device', 'restore')}
   </section>
@@ -655,7 +655,7 @@ export function vCurrencies() {
   <section class="card list">
     <label class="field"><span>Default currency</span><select data-change="defaultCurrency">${st.currencies.map(c => `<option value="${c}" ${c === st.defaultCurrency ? 'selected' : ''}>${c} · ${esc(curName(c))}</option>`).join('')}</select></label>
   </section>
-  <p class="hint">Everything is shown in your default currency, including PDF reports and monthly summary CSVs, and monthly summary tables you import are read in it too. Behind the scenes each entry is also stored in EUR using the exchange rate of its date. The All expenses CSV always stays in EUR, so it restores exactly.</p>
+  <p class="hint">Everything is shown in your default currency, including PDF reports and monthly summary CSVs, and monthly summary tables you import are read in it too. Behind the scenes each entry is also stored in EUR using the exchange rate of its date. The All data CSV always stays in EUR, so it restores exactly.</p>
   <h2 class="sec">Travelling</h2>
   <section class="card list">
     <label class="field"><span>Travel currency</span><input type="checkbox" class="switch" data-change="travelOn" ${travelCur() ? 'checked' : ''}></label>
@@ -690,9 +690,9 @@ export function vReports() {
   <h2 class="sec">All months</h2>
   <button class="btn-secondary" data-a="makeMonthsCsv">${I.down} Monthly summary CSV, all months</button>
   <p class="hint">The same table with one row per month, from your first expense until this month. You can fill in this table for past months (amounts in ${S.settings.defaultCurrency}) and import it under More → Import CSV exports: each filled cell becomes one entry for that category, dated the last day of the month.</p>
-  <h2 class="sec">All expenses</h2>
-  <button class="btn-secondary" data-a="makeAllCsv">${I.down} All expenses CSV</button>
-  <p class="hint">Every expense ever recorded, one per row (date, amount in EUR, category, description, account, original amount and currency). This is the best file to keep as a backup — importing it under More → Import CSV exports brings everything back exactly.</p>`;
+  <h2 class="sec">All data</h2>
+  <button class="btn-secondary" data-a="makeAllCsv">${I.down} All data CSV</button>
+  <p class="hint">Everything in the app in one file. First every expense ever recorded, one per row (date, amount in EUR, category, description, account, original amount and currency, trip and subscription), then a table each for subscriptions & recurring payments, trips, categories, accounts, budgets, savings goals and settings. This is the best file to keep as a backup — importing it under More → Import CSV exports brings everything back.</p>`;
 }
 
 export function renderPage(p) {
@@ -871,7 +871,7 @@ export function sWelcome() {
     ${!standalone ? `<p class="hint">📲 For the best experience: Safari → Share → <b>Add to Home Screen</b>, then open it from the icon. Data saved in a Safari tab is kept separately from the Home Screen app.</p>` : ''}
     <button class="btn-primary" data-a="finishWelcome">Get started</button>
     <button class="btn-secondary" data-a="importCsv">${I.up} Restore from CSV exports</button>
-    <p class="hint center">Had to start over? Pick your monthly CSV files — expenses and any missing categories come back.</p>
+    <p class="hint center">Had to start over? Pick your All data CSV (or monthly CSV files) — expenses, subscriptions, trips, budgets and settings come back.</p>
   </div>`;
 }
 

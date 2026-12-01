@@ -6,7 +6,7 @@ import {
   fmtDate, parseAmount, round2, money, dispCur, fmtE, toDisp, curToEur, eurToCur, eurOf, cat, catsOf, accounts,
   monthStats, byCategory, topN, hasBudget, totalBudgetEUR, catBudgetEUR, budgetFor, setBudget, removeCatBudget, advance, monthlyEquivalentEUR, freqLabel, pad,
   PALETTE, sortTx, acct, SHEET_HEAD, SHEET_TAIL, sheetKey, exportCur, exportCurSetting, toExport, fmtX, esc, rate, entryCur, foreignNote, monthTx,
-  trip, trips, tripTx, activeTrip,
+  trip, trips, tripTx, activeTrip, budgetPlan,
 } from './store.js';
 import {
   renderTab, renderPage, tabBar, vTxList, sTx, sBudget, sRecurring, sGoal, sGoalAdd, sAccount, sCategory, sFilter,
@@ -200,13 +200,47 @@ async function exportMonthsCsv() {
   await offerFile(csvBlob(sheetLines(months), { bom: false }), `Expense-tracker-Monthly-summary-${today()}.csv`);
   exportFallbackNote();
 }
-// Every expense ever recorded, one per row. This is the file that restores everything exactly.
+// Everything in the app in one CSV, so it restores fully. Every expense comes first, one per row
+// (same columns as before plus Trip and Subscription), then one titled table per kind of data:
+// subscriptions & recurring, trips, categories, accounts, budgets, savings goals and settings.
+const yesNo = b => (b ? 'Yes' : 'No');
+const isYes = v => /^(y|yes|true|1|on)$/i.test(String(v || '').trim());
+const BUDGET_START = 'All months';
+const SETTING_ROWS = [
+  ['Default currency', st => st.defaultCurrency],
+  ['Travel currency', st => st.travelCurrency || ''],
+  ['Travel currency on', st => yesNo(st.travelOn)],
+  ['Currencies', st => (st.currencies || []).join(' ')],
+  ['Default account', st => (acct(st.defaultAccount) || {}).name || ''],
+  ['Current trip', st => (trip(st.activeTrip) || {}).name || ''],
+  ['Appearance', st => st.theme || 'auto'],
+  ['Joe Mode', st => yesNo(st.joeMode)],
+];
+function allDataLines() {
+  const st = S.settings, recName = id => (S.recur.find(r => r.id === id) || {}).name || '';
+  const rows = S.tx.filter(t => t.type === 'expense').sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
+  const lines = [['Date', 'Amount (EUR)', 'Category', 'Description', 'Account', 'Original amount', 'Original currency', 'Trip', 'Subscription']];
+  for (const t of rows) lines.push([t.date, eurOf(t).toFixed(2), cat(t.categoryId).name, t.note || '', (acct(t.accountId) || {}).name || '', (+t.amount).toFixed(2), t.currency, (trip(t.tripId) || {}).name || '', t.recurringId ? recName(t.recurringId) : '']);
+  const section = (title, head, body) => { lines.push([], [title], head, ...body); };
+  section(SECTIONS.recur, ['Name', 'Amount', 'Currency', 'Frequency', 'Next date', 'Day', 'Category', 'Account', 'Subscription', 'Active'],
+    S.recur.filter(r => r.type !== 'income').map(r => [r.name, (+r.amount).toFixed(2), r.currency, freqLabel(r.frequency), r.nextDate, r.anchorDay || '', cat(r.categoryId).name, (acct(r.accountId) || {}).name || '', yesNo(r.isSub), yesNo(r.active)]));
+  section(SECTIONS.trips, ['Name', 'Icon', 'Current'], trips().map(tr => [tr.name, tr.icon || '', yesNo(tr.id === st.activeTrip)]));
+  section(SECTIONS.cats, ['Name', 'Icon', 'Colour', 'Count in spending'], catsOf('expense').map(c => [c.name, c.icon || '', c.color || '', yesNo(!c.excluded)]));
+  section(SECTIONS.accts, ['Name', 'Icon', 'Opening balance (EUR)', 'Default'], accounts().map(a => [a.name, a.icon || '', round2(a.openingEUR || 0).toFixed(2), yesNo(a.id === st.defaultAccount)]));
+  const budgetRows = [];
+  for (const [mk, b] of Object.entries(budgetPlan()).sort(([a], [c]) => a.localeCompare(c))) {
+    const from = mk === '0000-00' ? BUDGET_START : monthName(mk), type = b.mode === 'category' ? 'Per category' : 'Total';
+    budgetRows.push([from, type, '', (+b.total || 0).toFixed(2), b.currency || 'EUR']);
+    for (const [id, v] of Object.entries(b.perCategory || {})) if (S.cats.some(c => c.id === id)) budgetRows.push([from, type, cat(id).name, (+v || 0).toFixed(2), b.currency || 'EUR']);
+  }
+  section(SECTIONS.budgets, ['From month', 'Type', 'Category', 'Amount', 'Currency'], budgetRows);
+  section(SECTIONS.goals, ['Name', 'Icon', 'Colour', 'Target', 'Saved', 'Currency', 'Target date'], S.goals.map(g => [g.name, g.icon || '', g.color || '', (+g.target || 0).toFixed(2), (+g.saved || 0).toFixed(2), g.currency, g.targetDate || '']));
+  section(SECTIONS.settings, ['Setting', 'Value'], SETTING_ROWS.map(([k, f]) => [k, f(st)]));
+  return lines;
+}
 async function exportAllCsv() {
   if (S.tx.some(t => t.ratePending || typeof t.eur !== 'number')) await resolvePending();
-  const rows = S.tx.filter(t => t.type === 'expense').sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
-  const lines = [['Date', 'Amount (EUR)', 'Category', 'Description', 'Account', 'Original amount', 'Original currency']];
-  for (const t of rows) lines.push([t.date, eurOf(t).toFixed(2), cat(t.categoryId).name, t.note || '', (acct(t.accountId) || {}).name || '', (+t.amount).toFixed(2), t.currency]);
-  await offerFile(csvBlob(lines), `Expense-tracker-All-expenses-${today()}.csv`);
+  await offerFile(csvBlob(allDataLines()), `Expense-tracker-All-data-${today()}.csv`);
 }
 // Only the expenses tagged with one trip, one per row, amounts in the default currency.
 const tripFileName = (tr, ext) => `Trip-${(tr.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'trip')}.${ext}`;
@@ -267,15 +301,34 @@ function monthFromLabel(v) {
   return y && mo >= 1 && mo <= 12 ? `${y}-${pad(mo)}` : null;
 }
 const sheetAmount = v => round2(Math.abs(parseAmount(String(v || '').replace(/€|EUR/gi, ''))));
-// Reads detailed files (one expense per row: the "All expenses" CSV, or old v2 monthly CSVs)
+// Titles of the extra tables in the All data CSV, after the expenses.
+const SECTIONS = { recur: 'Subscriptions & recurring', trips: 'Trips', cats: 'Categories', accts: 'Accounts', budgets: 'Budgets', goals: 'Savings goals', settings: 'Settings' };
+const SECTION_OF = Object.fromEntries(Object.entries(SECTIONS).map(([k, v]) => [v.toLowerCase(), k]));
+// Splits a parsed CSV into the leading table and the titled tables after it.
+// Each titled table becomes a list of objects keyed by its lower-case column names.
+function splitSections(rows) {
+  const isTitle = r => SECTION_OF[(r[0] || '').trim().toLowerCase()] && r.slice(1).every(x => !x.trim());
+  const first = rows.findIndex(isTitle);
+  const main = first < 0 ? rows : rows.slice(0, first), sections = {};
+  if (first < 0) return { main, sections };
+  let key = null, head = null;
+  for (const r of rows.slice(first)) {
+    if (isTitle(r)) { key = SECTION_OF[r[0].trim().toLowerCase()]; head = null; sections[key] = []; continue; }
+    if (!head) { head = r.map(x => x.trim().toLowerCase()); continue; }
+    sections[key].push(Object.fromEntries(head.map((h, i) => [h, (r[i] ?? '').trim()])));
+  }
+  return { main, sections };
+}
+// Reads detailed files (one expense per row: the All data CSV or older All expenses CSVs, or old v2 monthly CSVs)
 // and monthly summary files (category columns + one row of sums).
 async function readImportFiles(files) {
-  const out = []; let incomeSkipped = 0, badRows = 0, futureSkipped = 0;
+  const out = [], sections = {}; let incomeSkipped = 0, badRows = 0, futureSkipped = 0;
   // Template columns go to the category the export puts in that column (e.g. "Transportation" → "Transport").
   const catNames = catsOf('expense').map(c => c.name);
   const sheetCat = name => catNames.find(n => n.trim().toLowerCase() === name.toLowerCase()) || catNames.find(n => sheetKey(n) === sheetKey(name)) || name;
   for (const f of files) {
-    const rows = parseCsv(await f.text());
+    const split = splitSections(parseCsv(await f.text())), rows = split.main;
+    Object.assign(sections, split.sections); // the last file picked wins
     if (rows.length < 2) continue;
     const h = rows[0].map(x => x.trim().toLowerCase());
     if (h[0] === 'month') {
@@ -299,7 +352,7 @@ async function readImportFiles(files) {
     const iM = h.findIndex(x => x.startsWith('amount'));
     if (iD >= 0 && iM >= 0) {
       const col = k => h.findIndex(x => x.startsWith(k));
-      const iT = col('type'), iC = col('category'), iA = col('account'), iO = col('original amount'), iOC = col('original currency');
+      const iT = col('type'), iC = col('category'), iA = col('account'), iO = col('original amount'), iOC = col('original currency'), iTr = col('trip'), iS = col('subscription');
       const iN = h.findIndex(x => x.startsWith('description') || x.startsWith('note'));
       for (const r of rows.slice(1)) {
         if (iT >= 0 && /^inc/i.test((r[iT] || '').trim())) { incomeSkipped++; continue; }
@@ -307,7 +360,7 @@ async function readImportFiles(files) {
         if (!date || !(eur > 0)) { badRows++; continue; }
         const oa = iO >= 0 ? round2(Math.abs(parseAmount(r[iO]))) : 0, oc = iOC >= 0 ? (r[iOC] || '').trim().toUpperCase() : '';
         const hasOrig = oa > 0 && /^[A-Z]{3}$/.test(oc);
-        out.push({ date, eur, catName: (iC >= 0 ? r[iC] : '').trim() || 'Other', acctName: (iA >= 0 ? r[iA] : '').trim(), note: (iN >= 0 ? r[iN] : '').trim(), amount: hasOrig ? oa : eur, currency: hasOrig ? oc : 'EUR' });
+        out.push({ date, eur, catName: (iC >= 0 ? r[iC] : '').trim() || 'Other', acctName: (iA >= 0 ? r[iA] : '').trim(), note: (iN >= 0 ? r[iN] : '').trim(), amount: hasOrig ? oa : eur, currency: hasOrig ? oc : 'EUR', tripName: (iTr >= 0 ? r[iTr] : '').trim(), subName: (iS >= 0 ? r[iS] : '').trim() });
       }
     } else {
       // monthly summary — the month comes from the file name (Expense-tracker-June-2026.csv)
@@ -327,60 +380,181 @@ async function readImportFiles(files) {
       });
     }
   }
-  return { out, incomeSkipped, badRows, futureSkipped };
+  return { out, sections, incomeSkipped, badRows, futureSkipped };
 }
+// What the extra tables of an All data CSV add or change. Everything is matched to what is
+// already here by name, so importing the same file twice changes nothing.
+const low = x => String(x || '').trim().toLowerCase();
+const FREQS = ['weekly', 'monthly', 'yearly'];
+const THEMES = ['auto', 'light', 'dark'];
+const isCur = c => /^[A-Z]{3}$/.test(c);
+function planSections(sec) {
+  const p = { cats: [], catUpd: [], accts: [], acctUpd: [], trips: [], tripUpd: [], recur: [], goals: [], budgets: {}, settings: {} };
+  const named = (rows = []) => rows.filter((r, i, a) => r.name && a.findIndex(x => low(x.name) === low(r.name)) === i);
+  const ecats = catsOf('expense');
+  named(sec.cats).forEach(r => {
+    const attrs = { icon: r.icon || '🏷️', color: /^#[0-9a-f]{3,8}$/i.test(r.colour || '') ? r.colour : null, excluded: 'count in spending' in r ? !isYes(r['count in spending']) : false };
+    const c = ecats.find(x => low(x.name) === low(r.name));
+    if (!c) p.cats.push({ name: r.name, ...attrs });
+    else if (c.icon !== attrs.icon || (attrs.color && c.color !== attrs.color) || !!c.excluded !== attrs.excluded) p.catUpd.push([c, attrs]);
+  });
+  named(sec.accts).forEach(r => {
+    const attrs = { icon: r.icon || '🏦', openingEUR: round2(parseAmount(r['opening balance (eur)'])) };
+    const a = S.accts.find(x => low(x.name) === low(r.name));
+    if (!a) p.accts.push({ name: r.name, ...attrs });
+    else if (a.icon !== attrs.icon || round2(a.openingEUR || 0) !== attrs.openingEUR) p.acctUpd.push([a, attrs]);
+  });
+  named(sec.trips).forEach(r => {
+    const tr = trips().find(x => low(x.name) === low(r.name)), icon = r.icon || '✈️';
+    if (!tr) p.trips.push({ name: r.name, icon }); else if (tr.icon !== icon) p.tripUpd.push([tr, icon]);
+  });
+  for (const r of sec.recur || []) {
+    const frequency = low(r.frequency), amount = round2(Math.abs(parseAmount(r.amount))), nextDate = normDate(r['next date']), currency = (r.currency || '').toUpperCase();
+    if (!r.name || !FREQS.includes(frequency) || !(amount > 0) || !nextDate || !isCur(currency)) continue;
+    if (S.recur.some(x => low(x.name) === low(r.name) && x.frequency === frequency) || p.recur.some(x => low(x.name) === low(r.name) && x.frequency === frequency)) continue;
+    const day = parseInt(r.day, 10);
+    p.recur.push({ name: r.name, amount, currency, frequency, nextDate, anchorDay: day >= 1 && day <= 31 ? day : +nextDate.slice(8), catName: r.category || 'Other', acctName: r.account || '', isSub: isYes(r.subscription), active: 'active' in r ? isYes(r.active) : true });
+  }
+  named(sec.goals).forEach(r => {
+    const target = round2(parseAmount(r.target)), currency = (r.currency || '').toUpperCase();
+    if (!(target > 0) || !isCur(currency) || S.goals.some(g => low(g.name) === low(r.name))) return;
+    p.goals.push({ name: r.name, icon: r.icon || '🎯', color: /^#[0-9a-f]{3,8}$/i.test(r.colour || '') ? r.colour : '#007aff', target, saved: Math.max(0, round2(parseAmount(r.saved))), currency, targetDate: normDate(r['target date']) || '' });
+  });
+  // Budgets: one row per month for the total, plus one row per category limit. Compared by category name.
+  const byMonth = {};
+  for (const r of sec.budgets || []) {
+    const from = r['from month'], mk = low(from) === low(BUDGET_START) ? '0000-00' : monthFromLabel(from);
+    if (!mk) continue;
+    const b = byMonth[mk] || (byMonth[mk] = { mode: /categ/i.test(r.type) ? 'category' : 'total', total: 0, perCategory: {}, currency: isCur((r.currency || '').toUpperCase()) ? r.currency.toUpperCase() : 'EUR' });
+    const v = round2(Math.abs(parseAmount(r.amount)));
+    if (r.category) b.perCategory[r.category] = v; else b.total = v;
+  }
+  const plan = budgetPlan();
+  const asNames = b => b && JSON.stringify({ mode: b.mode, total: +b.total || 0, currency: b.currency || 'EUR', per: Object.entries(b.perCategory || {}).map(([k, v]) => [low(k), +v || 0]).sort() });
+  const byId = b => b && { ...b, perCategory: Object.fromEntries(Object.entries(b.perCategory || {}).map(([id, v]) => [cat(id).name, v])) };
+  for (const [mk, b] of Object.entries(byMonth)) if (asNames(b) !== asNames(byId(plan[mk]))) p.budgets[mk] = b;
+  // Settings
+  const st = S.settings, set = Object.fromEntries((sec.settings || []).map(r => [low(r.setting), r.value ?? '']));
+  const has = k => k in set, val = k => String(set[k]).trim();
+  const ch = (k, v, cur) => { if (v !== undefined && JSON.stringify(v) !== JSON.stringify(cur)) p.settings[k] = v; };
+  if (has('currencies')) { const list = val('currencies').toUpperCase().split(/[\s,;]+/).filter(isCur); if (list.length) ch('currencies', [...new Set([...st.currencies, ...list])], st.currencies); }
+  if (has('default currency') && isCur(val('default currency').toUpperCase())) ch('defaultCurrency', val('default currency').toUpperCase(), st.defaultCurrency);
+  if (has('travel currency') && isCur(val('travel currency').toUpperCase())) ch('travelCurrency', val('travel currency').toUpperCase(), st.travelCurrency);
+  if (has('travel currency on')) ch('travelOn', isYes(val('travel currency on')), !!st.travelOn);
+  if (has('default account') && val('default account')) ch('defaultAccount', val('default account'), (acct(st.defaultAccount) || {}).name || '');
+  if (has('current trip')) ch('activeTrip', val('current trip'), (trip(st.activeTrip) || {}).name || '');
+  if (has('appearance') && THEMES.includes(low(val('appearance')))) ch('theme', low(val('appearance')), st.theme || 'auto');
+  if (has('joe mode')) ch('joeMode', isYes(val('joe mode')), !!st.joeMode);
+  p.total = p.cats.length + p.catUpd.length + p.accts.length + p.acctUpd.length + p.trips.length + p.tripUpd.length + p.recur.length + p.goals.length + Object.keys(p.budgets).length + Object.keys(p.settings).length;
+  return p;
+}
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+function describePlan(p) {
+  const part = (label, add, upd) => (add || upd) && `${label}: ${[add && `${add} new`, upd && `${upd} updated`].filter(Boolean).join(', ')}`;
+  const nb = Object.keys(p.budgets).length, ns = Object.keys(p.settings).length;
+  return [part('Subscriptions & recurring', p.recur.length), part('Trips', p.trips.length, p.tripUpd.length), part('Categories', p.cats.length, p.catUpd.length),
+    part('Accounts', p.accts.length, p.acctUpd.length), nb && `Budgets for ${plural(nb, 'month')}`, part('Savings goals', p.goals.length), ns && `${plural(ns, 'setting')} changed`].filter(Boolean);
+}
+
 async function importCsv(files) {
-  const { out, incomeSkipped, badRows, futureSkipped } = await readImportFiles(files);
-  const low = x => String(x || '').trim().toLowerCase();
-  // Skip anything already on the device, so importing the same file twice is harmless.
-  const have = {};
+  const { out, sections, incomeSkipped, badRows, futureSkipped } = await readImportFiles(files);
+  const p = planSections(sections);
+  const tripKnown = n => trips().some(x => low(x.name) === low(n)) || p.trips.some(x => low(x.name) === low(n));
+  const recurKnown = n => S.recur.some(x => low(x.name) === low(n)) || p.recur.some(x => low(x.name) === low(n));
+  // Skip expenses already on the device, so importing the same file twice is harmless.
+  // Ones already here still pick up their trip and subscription if they don't have one.
+  const have = {}, retag = [];
   const key = (d, c, e, n) => `${d}|${low(c)}|${(+e).toFixed(2)}|${low(n)}`;
-  for (const t of S.tx) if (t.type === 'expense') { const k = key(t.date, cat(t.categoryId).name, eurOf(t), t.note); have[k] = (have[k] || 0) + 1; }
-  const fresh = out.filter(r => { const k = key(r.date, r.catName, r.eur, r.note); if (have[k] > 0) { have[k]--; return false; } return true; });
+  for (const t of S.tx) if (t.type === 'expense') (have[key(t.date, cat(t.categoryId).name, eurOf(t), t.note)] ||= []).push(t);
+  const fresh = out.filter(r => {
+    const list = have[key(r.date, r.catName, r.eur, r.note)];
+    if (!list || !list.length) return true;
+    const t = list.shift();
+    if ((r.tripName && !t.tripId && tripKnown(r.tripName)) || (r.subName && !t.recurringId && recurKnown(r.subName))) retag.push([t, r]);
+    return false;
+  });
   const dupes = out.length - fresh.length;
-  if (!fresh.length) {
-    toast(out.length ? 'Nothing new to import' : 'No expenses found in that file', { sub: out.length ? `All ${out.length} entries are already here.` : (incomeSkipped ? `${incomeSkipped} income rows skipped.` : '') });
-    return 0;
+  // Trips named on expenses but missing from the Trips table are added too.
+  for (const r of [...fresh, ...retag.map(x => x[1])]) if (r.tripName && !tripKnown(r.tripName)) { p.trips.push({ name: r.tripName, icon: '✈️' }); p.total++; }
+  if (!fresh.length && !p.total && !retag.length) {
+    toast(out.length ? 'Nothing new to import' : 'Nothing to import in that file', { sub: out.length ? `All ${out.length} entries are already here.` : (incomeSkipped ? `${incomeSkipped} income rows skipped.` : '') });
+    return { count: 0 };
   }
   const uniq = list => list.filter((n, i, a) => a.findIndex(x => low(x) === low(n)) === i);
   const catByName = Object.fromEntries(catsOf('expense').map(c => [low(c.name), c]));
   const acctByName = Object.fromEntries(S.accts.map(a => [low(a.name), a]));
-  const newCats = uniq(fresh.map(r => r.catName).filter(n => !catByName[low(n)]));
-  const newAccts = uniq(fresh.map(r => r.acctName).filter(n => n && !acctByName[low(n)]));
+  const newCats = uniq([...fresh.map(r => r.catName), ...p.recur.map(r => r.catName)].filter(n => !catByName[low(n)] && !p.cats.some(c => low(c.name) === low(n))));
+  const newAccts = uniq([...fresh.map(r => r.acctName), ...p.recur.map(r => r.acctName)].filter(n => n && !acctByName[low(n)] && !p.accts.some(a => low(a.name) === low(n))));
   // Monthly totals land on top of whatever is already recorded for that month, so say which months overlap.
   const totalMonths = new Set(fresh.filter(r => r.month).map(r => r.month));
   const overlap = [...new Set(S.tx.filter(t => t.type === 'expense' && !t.imported && totalMonths.has(t.date.slice(0, 7))).map(t => t.date.slice(0, 7)))].sort();
-  const extra = [dupes && `${dupes} already here (skipped)`, incomeSkipped && `${incomeSkipped} income rows skipped`, badRows && `${badRows} unreadable rows skipped`,
+  const extra = [dupes && `${plural(dupes, 'expense')} already here (skipped)`, retag.length && `Trip or subscription added to ${plural(retag.length, 'expense')} already here`,
+    incomeSkipped && `${incomeSkipped} income rows skipped`, badRows && `${badRows} unreadable rows skipped`,
     futureSkipped && `${futureSkipped} future month${futureSkipped === 1 ? '' : 's'} skipped`,
     totalMonths.size && `Monthly totals for ${totalMonths.size} month${totalMonths.size === 1 ? '' : 's'}`,
     overlap.length && `These months already have expenses, the totals are added on top: ${overlap.map(k => monthName(k)).join(', ')}`,
+    ...describePlan(p),
     newCats.length && `New categories: ${newCats.join(', ')}`, newAccts.length && `New accounts: ${newAccts.join(', ')}`].filter(Boolean);
-  if (!confirm(`Import ${fresh.length} expense${fresh.length === 1 ? '' : 's'}?${extra.length ? '\n\n' + extra.join('\n') : ''}`)) return 0;
+  const title = fresh.length ? `Import ${plural(fresh.length, 'expense')}?` : 'Import from this file?';
+  if (!confirm(`${title}${extra.length ? '\n\n' + extra.join('\n') : ''}`)) return { count: 0 };
 
+  // Categories and accounts first, so everything else can point at them.
   let order = catsOf('expense').length;
-  const cats = newCats.map(name => { const c = { id: uid(), name, icon: '🏷️', color: PALETTE[order % PALETTE.length], type: 'expense', order: order++ }; catByName[low(name)] = c; return c; });
+  const cats = [...p.cats, ...newCats.map(name => ({ name }))].map(r => { const c = { id: uid(), name: r.name, icon: r.icon || '🏷️', color: r.color || PALETTE[order % PALETTE.length], type: 'expense', order: order++, excluded: !!r.excluded }; catByName[low(r.name)] = c; return c; });
+  for (const [c, a] of p.catUpd) { c.icon = a.icon; if (a.color) c.color = a.color; c.excluded = a.excluded; cats.push(c); }
   let ao = S.accts.length;
-  const accts = newAccts.map(name => { const a = { id: uid(), name, icon: '🏦', openingEUR: 0, order: ao++ }; acctByName[low(name)] = a; return a; });
-  const now = Date.now(), defAcct = S.settings.defaultAccount || (accounts()[0] || {}).id;
+  const accts = [...p.accts, ...newAccts.map(name => ({ name }))].map(r => { const a = { id: uid(), name: r.name, icon: r.icon || '🏦', openingEUR: r.openingEUR || 0, order: ao++ }; acctByName[low(r.name)] = a; return a; });
+  for (const [a, x] of p.acctUpd) { a.icon = x.icon; a.openingEUR = x.openingEUR; accts.push(a); }
+  const added = list => list.filter(x => !S.cats.includes(x) && !S.accts.includes(x));
+  if (cats.length) { await db.bulkPut('categories', cats); S.cats.push(...added(cats)); }
+  if (accts.length) { await db.bulkPut('accounts', accts); S.accts.push(...added(accts)); }
+  const st = S.settings, defAcct = st.defaultAccount || (accounts()[0] || {}).id;
+  const catId = n => (catByName[low(n)] || catByName.other || catsOf('expense')[0]).id;
+  const acctId = n => (n && acctByName[low(n)] ? acctByName[low(n)].id : defAcct);
+  // Trips live in settings.
+  st.trips = trips();
+  for (const r of p.trips) st.trips.push({ id: uid(), name: r.name, icon: r.icon });
+  for (const [tr, icon] of p.tripUpd) tr.icon = icon;
+  const tripId = n => (n && (st.trips.find(x => low(x.name) === low(n)) || {}).id) || null;
+  const now = Date.now();
+  const recs = p.recur.map((r, i) => ({ id: uid(), name: r.name, type: 'expense', amount: r.amount, currency: r.currency, categoryId: catId(r.catName), accountId: acctId(r.acctName), frequency: r.frequency, anchorDay: r.anchorDay, nextDate: r.nextDate, isSub: r.isSub, active: r.active, createdAt: now + i }));
+  if (recs.length) { await db.bulkPut('recurring', recs); S.recur.push(...recs); }
+  const recId = n => (n && (S.recur.find(x => low(x.name) === low(n)) || {}).id) || null;
+  const goals = p.goals.map((g, i) => ({ id: uid(), ...g, createdAt: now + i, history: [] }));
+  if (goals.length) { await db.bulkPut('goals', goals); S.goals.push(...goals); }
+  const plan = budgetPlan();
+  for (const [mk, b] of Object.entries(p.budgets)) plan[mk] = { mode: b.mode, total: b.total, perCategory: Object.fromEntries(Object.entries(b.perCategory).map(([n, v]) => [catId(n), v])), currency: b.currency };
+  const ps = p.settings;
+  for (const k of ['currencies', 'defaultCurrency', 'travelCurrency', 'travelOn', 'theme', 'joeMode']) if (k in ps) st[k] = ps[k];
+  for (const c of [st.defaultCurrency, st.travelCurrency]) if (c && !st.currencies.includes(c)) st.currencies.push(c);
+  if ('defaultAccount' in ps && acctByName[low(ps.defaultAccount)]) st.defaultAccount = acctByName[low(ps.defaultAccount)].id;
+  if ('activeTrip' in ps) st.activeTrip = tripId(ps.activeTrip) || '';
+  await saveSettings();
+  if ('theme' in ps) applyTheme();
+  if (('currencies' in ps || 'defaultCurrency' in ps) && navigator.onLine) { try { await fx.refresh(st.currencies); } catch (e) { /* offline */ } }
+
+  for (const [t, r] of retag) {
+    if (r.tripName && !t.tripId) t.tripId = tripId(r.tripName);
+    if (r.subName && !t.recurringId) t.recurringId = recId(r.subName);
+  }
+  if (retag.length) await db.bulkPut('transactions', retag.map(x => x[0]));
   const txs = fresh.map((r, i) => ({
-    id: uid(), type: 'expense', amount: r.amount, currency: r.currency, categoryId: catByName[low(r.catName)].id,
-    accountId: r.acctName ? acctByName[low(r.acctName)].id : defAcct,
+    id: uid(), type: 'expense', amount: r.amount, currency: r.currency, categoryId: catId(r.catName), accountId: acctId(r.acctName),
     date: r.date, note: r.note, eur: r.eur, rate: r.currency === 'EUR' ? 1 : Math.round((r.amount / r.eur) * 1e4) / 1e4, rateDate: r.date,
-    recurringId: null, imported: true, createdAt: now + i,
+    tripId: tripId(r.tripName), recurringId: recId(r.subName), imported: true, createdAt: now + i,
   }));
-  if (cats.length) { await db.bulkPut('categories', cats); S.cats.push(...cats); }
-  if (accts.length) { await db.bulkPut('accounts', accts); S.accts.push(...accts); }
-  await db.bulkPut('transactions', txs); S.tx.push(...txs); sortTx();
-  toast(`${txs.length} expense${txs.length === 1 ? '' : 's'} imported`, { sub: cats.length ? `${cats.length} new categor${cats.length === 1 ? 'y' : 'ies'} added` : '' });
-  return txs.length;
+  if (txs.length) { await db.bulkPut('transactions', txs); S.tx.push(...txs); sortTx(); }
+  const more = describePlan(p).length;
+  toast(txs.length ? `${plural(txs.length, 'expense')} imported` : 'Import done', { sub: [more && 'Subscriptions, trips, budgets and settings from the file are restored too', !more && newCats.length && `${plural(newCats.length, 'new category', 'new categories')} added`].filter(Boolean)[0] || '' });
+  return { count: txs.length + p.total + retag.length, settings: Object.keys(ps).length > 0 };
 }
 csvInput.addEventListener('change', async () => {
   const files = [...(csvInput.files || [])];
   csvInput.value = '';
   if (!files.length) return;
   try {
-    const n = await importCsv(files);
-    if (n && importFromWelcome && sheetKind === 'welcome') await A.finishWelcome();
+    const res = await importCsv(files);
+    if (res.count && importFromWelcome && sheetKind === 'welcome') await A.finishWelcome({ keepSettings: res.settings });
     else render();
   } catch (err) { console.error(err); toast('Import failed', { sub: String(err.message || err) }); }
   importFromWelcome = false;
@@ -890,11 +1064,14 @@ const A = {
   toastPdf() { const lm = addMonthsKey(curMonth(), -1); markPrompted(); hideToast(); exportPdf(lm); },
 
   // welcome
-  async finishWelcome() {
-    const cur = val('cur') || 'EUR', b = round2(parseAmount(val('budget')));
-    const st = S.settings;
-    st.defaultCurrency = cur;
-    st.currencies = [...new Set([cur, 'EUR', 'GBP', 'USD'])];
+  // keepSettings: an imported All data CSV already brought the currencies and budgets back.
+  async finishWelcome(opts) {
+    const keep = !!(opts && opts.keepSettings);
+    const st = S.settings, cur = keep ? st.defaultCurrency : (val('cur') || 'EUR'), b = keep ? 0 : round2(parseAmount(val('budget')));
+    if (!keep) {
+      st.defaultCurrency = cur;
+      st.currencies = [...new Set([cur, 'EUR', 'GBP', 'USD'])];
+    }
     if (b > 0) setBudget(curMonth(), { mode: 'total', total: b, perCategory: {}, currency: cur });
     st.onboarded = true;
     st.lastCsvPromptMonth = curMonth();
