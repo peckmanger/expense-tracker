@@ -193,10 +193,22 @@ function filteredTx() {
   if (u.filter.month) list = list.filter(t => t.date.startsWith(u.filter.month));
   if (u.filter.cat) list = list.filter(t => t.categoryId === u.filter.cat);
   if (u.filter.acct) list = list.filter(t => t.accountId === u.filter.acct);
+  if (u.filter.cur) list = list.filter(t => t.currency === u.filter.cur);
+  // Amount range: in the chosen currency's original amounts when a currency is picked,
+  // otherwise in the default currency (so entries in any currency can be compared).
+  const min = u.filter.min === '' || u.filter.min == null ? null : +u.filter.min;
+  const max = u.filter.max === '' || u.filter.max == null ? null : +u.filter.max;
+  if (min != null || max != null) {
+    const amt = t => (u.filter.cur ? +t.amount || 0 : toDisp(eurOf(t)));
+    list = list.filter(t => { const a = amt(t); return (min == null || a >= min - 0.005) && (max == null || a <= max + 0.005); });
+  }
   if (u.search.trim()) {
     const q = u.search.trim().toLowerCase();
-    list = list.filter(t => (t.note || '').toLowerCase().includes(q) || cat(t.categoryId).name.toLowerCase().includes(q)
-      || ((acct(t.accountId) || {}).name || '').toLowerCase().includes(q) || String(t.amount).includes(q) || t.currency.toLowerCase() === q);
+    // Notes match anywhere; category, account and trip names only from the start of a word,
+    // so "rent" finds the rent entries and not everything paid from "Current account".
+    const word = new RegExp('(^|[^\\p{L}\\p{N}])' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'u');
+    list = list.filter(t => (t.note || '').toLowerCase().includes(q) || word.test(cat(t.categoryId).name.toLowerCase())
+      || word.test(((acct(t.accountId) || {}).name || '').toLowerCase()) || word.test(((trip(t.tripId) || {}).name || '').toLowerCase()) || String(t.amount).includes(q) || t.currency.toLowerCase() === q);
   }
   return list;
 }
@@ -222,11 +234,19 @@ export function vTxList() {
   if (list.length > shown) out.push(`<button class="btn-secondary" data-a="moreTx">Show more (${list.length - shown} left)</button>`);
   return out.join('');
 }
+// e.g. "€20 – €50", "≥ $100", "≤ £15". Empty when no amount range is set.
+function amtRangeLabel(f) {
+  const has = v => v !== '' && v != null;
+  if (!has(f.min) && !has(f.max)) return '';
+  const c = f.cur || dispCur(), m = v => money(+v, c, Number.isInteger(+v) ? { whole: true } : {});
+  if (has(f.min) && has(f.max)) return `${m(f.min)} – ${m(f.max)}`;
+  return has(f.min) ? `≥ ${m(f.min)}` : `≤ ${m(f.max)}`;
+}
 export function vTx() {
   const f = S.ui.filter;
-  const active = [f.month && monthName(f.month, 'short'), f.cat && cat(f.cat).name, f.acct && (acct(f.acct) || {}).name].filter(Boolean);
+  const active = [f.month && monthName(f.month, 'short'), f.cat && cat(f.cat).name, f.acct && (acct(f.acct) || {}).name, f.cur, amtRangeLabel(f)].filter(Boolean);
   return `${header('Expenses', { right: iconBtn(I.filter, 'openFilter', 'aria-label="Filter"', active.length > 0) })}
-  <div class="search">${I.search}<input id="txSearch" type="search" placeholder="Search expenses…" value="${esc(S.ui.search)}" autocomplete="off"></div>
+  <div class="search">${I.search}<input id="txSearch" type="search" placeholder="Search notes, amounts, categories…" value="${esc(S.ui.search)}" autocomplete="off"></div>
   ${active.length ? `<div class="chips">${active.map(a => `<span class="fchip">${esc(a)}</span>`).join('')}<button class="txt-btn" data-a="clearFilter">Clear</button></div>` : ''}
   <div id="txList">${vTxList()}</div>`;
 }
@@ -823,12 +843,17 @@ export function sCategory(d) {
 export function sFilter() {
   const f = S.ui.filter;
   const months = [...new Set(S.tx.filter(t => t.type === 'expense').map(t => t.date.slice(0, 7)))].sort().reverse();
+  const curs = [...new Set([...S.tx.filter(t => t.type === 'expense').map(t => t.currency), f.cur].filter(Boolean))].sort();
   return `${sheetHead('Filter')}
   <div class="card list form">
     <label class="field"><span>Month</span><select name="month"><option value="">All time</option>${months.map(k => `<option value="${k}" ${k === f.month ? 'selected' : ''}>${monthName(k)}</option>`).join('')}</select></label>
     <label class="field"><span>Category</span><select name="cat"><option value="">All categories</option>${catsOf('expense').map(c => `<option value="${c.id}" ${c.id === f.cat ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select></label>
     <label class="field"><span>Account</span><select name="acct"><option value="">All accounts</option>${acctOptions(f.acct)}</select></label>
+    <label class="field"><span>Currency</span><select name="cur"><option value="">All currencies</option>${curs.map(c => `<option value="${c}" ${c === f.cur ? 'selected' : ''}>${c} · ${esc(curName(c))}</option>`).join('')}</select></label>
+    <label class="field"><span>Min amount</span><input class="num" name="min" inputmode="decimal" placeholder="—" value="${esc(f.min ?? '')}" autocomplete="off"></label>
+    <label class="field"><span>Max amount</span><input class="num" name="max" inputmode="decimal" placeholder="—" value="${esc(f.max ?? '')}" autocomplete="off"></label>
   </div>
+  <p class="hint">Amounts are in ${dispCur()}, the default currency. With a currency picked, they are in that currency and match what was typed in.</p>
   <button class="btn-primary" data-a="applyFilter">Apply</button>
   <button class="btn-secondary" data-a="clearFilter">Reset filters</button>`;
 }

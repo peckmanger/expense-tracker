@@ -6,7 +6,7 @@ export const S = {
   tx: [], cats: [], accts: [], recur: [], goals: [], settings: null,
   tab: 'home', stack: [], draft: null,
   ui: {
-    txType: 'all', search: '', filter: { month: '', cat: '', acct: '' }, txLimit: 120,
+    txType: 'all', search: '', filter: { month: '', cat: '', acct: '', cur: '', min: '', max: '' }, txLimit: 120,
     budgetMonth: null, homeRange: '1M', insRange: '6M',
     calMode: 'month', calCursor: null, calSel: null,
     goalsTab: 'active', catsType: 'expense', reportMonth: null, curSearch: '',
