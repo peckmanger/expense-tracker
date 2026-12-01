@@ -112,21 +112,21 @@ export function vHome() {
   const B = totalBudgetEUR(), hasB = hasBudget(), left = B - m.spent;
   const range = S.ui.homeRange;
   let chart;
-  const heroLabel = '#9fb3c8';
+  const heroLabel = 'var(--hc-label)';
   if (range === '1M') {
     const series = [];
-    if (hasB) series.push({ values: Array.from({ length: dim }, (_, i) => (B * (i + 1)) / dim), color: 'rgba(255,255,255,.45)', width: 1.5, dash: '4 5' });
+    if (hasB) series.push({ values: Array.from({ length: dim }, (_, i) => (B * (i + 1)) / dim), color: 'var(--hc-budget)', width: 1.5, dash: '4 5' });
     const last = cumulative(pk, 31).slice(0, dim);
     while (last.length < dim) last.push(null);
-    series.push({ values: last, color: 'rgba(255,255,255,.28)', width: 1.5 });
-    series.push({ values: cumulative(mk, dayN), color: '#4cd98a', fill: true, dot: true, width: 3 });
+    series.push({ values: last, color: 'var(--hc-prev)', width: 1.5 });
+    series.push({ values: cumulative(mk, dayN), color: 'var(--hc-line)', fill: true, dot: true, width: 3 });
     chart = lineChart({ series, n: dim, h: 150, grid: false, labelColor: heroLabel, xLabels: [[0, '1 ' + monthName(mk, 'short', false)], [Math.floor(dim / 2) - 1, String(Math.floor(dim / 2))], [dim - 1, String(dim)]] });
   } else {
     const N = { '3M': 3, '6M': 6, '1Y': 12 }[range];
     const months = Array.from({ length: N }, (_, i) => addMonthsKey(mk, i - N + 1));
     const series = [];
-    if (hasB) series.push({ values: months.map(() => B), color: 'rgba(255,255,255,.45)', width: 1.5, dash: '4 5' });
-    series.push({ values: months.map(k => monthStats(k).spent), color: '#4cd98a', fill: true, dot: true, width: 3, dots: N <= 6 });
+    if (hasB) series.push({ values: months.map(() => B), color: 'var(--hc-budget)', width: 1.5, dash: '4 5' });
+    series.push({ values: months.map(k => monthStats(k).spent), color: 'var(--hc-line)', fill: true, dot: true, width: 3, dots: N <= 6 });
     chart = lineChart({ series, n: N, h: 150, grid: false, labelColor: heroLabel, xLabels: months.map((k, i) => [i, monthName(k, 'short', false)]).filter((_, i) => N <= 6 || i % 3 === 0 || i === N - 1) });
   }
   const daysLeft = dim - dayN + 1;
