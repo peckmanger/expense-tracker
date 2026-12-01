@@ -462,13 +462,15 @@ function markPrompted() {
 }
 
 // ---------------------------------------------------------------- theme
+// Browser/status-bar colours; keep in step with --bg in styles.css.
+const THEME_LIGHT = '#f1eee4', THEME_DARK = '#0d0d0d';
 function applyTheme() {
   const t = S.settings ? S.settings.theme : 'auto';
   document.documentElement.dataset.theme = t;
   try { localStorage.setItem('theme', t); } catch (e) { /* ignore */ }
   document.querySelectorAll('meta[name="theme-color"]').forEach(m => {
     const light = (m.media || '').includes('light');
-    m.content = t === 'dark' ? '#000000' : t === 'light' ? '#ffffff' : light ? '#ffffff' : '#000000';
+    m.content = t === 'dark' ? THEME_DARK : t === 'light' ? THEME_LIGHT : light ? THEME_LIGHT : THEME_DARK;
   });
 }
 
@@ -829,7 +831,13 @@ document.addEventListener('input', e => {
     S.ui.curSearch = el.value; const pos = el.selectionStart; render();
     const n = $('curSearch'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (err) { /* ignore */ } }
   }
-  else if (el.name === 'amount' && sheet.contains(el)) updateConvHint();
+  else if (el.classList.contains('amount-in')) {
+    // iOS Safari sometimes keeps painting the big "0.00" placeholder after you start typing
+    // (the sheet is still animating in). Dropping the placeholder while there is a value forces a repaint.
+    if (!el.dataset.ph) el.dataset.ph = el.getAttribute('placeholder') || '';
+    el.setAttribute('placeholder', el.value ? '' : el.dataset.ph);
+    if (el.name === 'amount' && sheet.contains(el)) updateConvHint();
+  }
   else if (el.name === 'icon' && sheetKind === 'category') { const p = $('catPrev'); if (p) p.textContent = el.value || '🏷️'; }
 });
 

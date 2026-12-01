@@ -4,7 +4,7 @@
 const CACHE = 'expenses-v10';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './store.js', './views.js', './charts.js',
-  './report.js', './fx.js', './db.js', './manifest.json', './icon-180.png', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './icon.svg',
+  './report.js', './fx.js', './db.js', './manifest.json', './icon-180.png', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './icon.svg', './fonts/space-grotesk.woff2',
 ];
 
 self.addEventListener('install', e => {
