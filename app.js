@@ -510,8 +510,14 @@ const A = {
 
   // filter
   openFilter() { openSheet(sFilter(), 'filter'); },
-  applyFilter() { S.ui.filter = { month: val('month'), cat: val('cat'), acct: val('acct') }; S.ui.txLimit = 120; closeSheet(); render(); },
-  clearFilter() { S.ui.filter = { month: '', cat: '', acct: '' }; S.ui.search = ''; if (sheetKind) closeSheet(); render(); },
+  applyFilter() {
+    const num = n => { const v = val(n).trim(); return v === '' ? '' : String(parseAmount(v)); };
+    let min = num('min'), max = num('max');
+    if (min !== '' && max !== '' && +min > +max) [min, max] = [max, min];
+    S.ui.filter = { month: val('month'), cat: val('cat'), acct: val('acct'), cur: val('cur'), min, max };
+    S.ui.txLimit = 120; closeSheet(); render();
+  },
+  clearFilter() { S.ui.filter = { month: '', cat: '', acct: '', cur: '', min: '', max: '' }; S.ui.search = ''; if (sheetKind) closeSheet(); render(); },
 
   // budgets
   budgetMonth(el) {
