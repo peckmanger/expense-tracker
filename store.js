@@ -56,7 +56,7 @@ export function defaults() {
   const accts = [['Current account', '🏦'], ['Credit card', '💳'], ['Cash', '💵'], ['Savings', '🐷']]
     .map(([name, icon], i) => ({ id: id(), name, icon, openingEUR: 0, order: i }));
   const settings = {
-    defaultCurrency: 'GBP', currencies: ['GBP', 'EUR', 'USD'], theme: 'auto',
+    defaultCurrency: 'GBP', exportCurrency: 'EUR', currencies: ['GBP', 'EUR', 'USD'], theme: 'auto',
     budget: { mode: 'total', total: 0, perCategory: {}, currency: 'GBP' },
     lastCsvPromptMonth: null, defaultAccount: accts[0].id, createdAt: Date.now(), joeMode: false,
   };
@@ -145,6 +145,13 @@ export function fmtE(eur, opts) {
   const r = rate(dispCur());
   return r ? money(eur * r, dispCur(), opts) : money(eur, 'EUR', opts);
 }
+// ---------- export currency ----------
+// CSV and PDF exports use their own currency (EUR unless changed), independent of the display currency.
+// Falls back to EUR when the rate for the chosen currency hasn't loaded yet.
+export const exportCurSetting = () => (S.settings && S.settings.exportCurrency) || 'EUR';
+export const exportCur = () => (rate(exportCurSetting()) ? exportCurSetting() : 'EUR');
+export const toExport = eur => eur * (rate(exportCur()) || 1);
+export const fmtX = (eur, opts) => money(toExport(eur), exportCur(), opts);
 // ---------- Joe Mode ----------
 // When on, every *total* is replaced by a blurred placeholder. The real number is never put
 // in the page, so the blur can't give away how big it is. Single entries stay visible.
