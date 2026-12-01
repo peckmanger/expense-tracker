@@ -429,7 +429,7 @@ export function vMore() {
   <h2 class="sec">Reports & data</h2>
   <section class="card list">
     ${moreRow(I.doc, 'Monthly reports', 'PDF summary or CSV export (EUR)', 'push', '', 'data-v="reports"')}
-    ${moreRow(I.up, 'Import CSV exports', 'Bring back entries from monthly CSVs — adds missing categories', 'importCsv')}
+    ${moreRow(I.up, 'Import CSV exports', 'Monthly summary tables or all-expenses CSVs — adds missing categories', 'importCsv')}
     ${moreRow(I.down, 'Back up all data', 'Save a .json file to Files / iCloud Drive', 'backup')}
     ${moreRow(I.up, 'Restore from backup', 'Replaces everything on this device', 'restore')}
   </section>
@@ -626,10 +626,13 @@ export function vReports() {
   </section>
   <button class="btn-primary" data-a="makePdf" data-v="${mk}">${I.doc} Create PDF report</button>
   <button class="btn-secondary" data-a="makeCsv" data-v="${mk}">${I.down} Monthly summary CSV</button>
-  <p class="hint">The PDF covers spending, budget, categories and daily pattern, then lists the biggest expenses and every expense by date. The monthly summary CSV has one column per category and a single row with ${monthName(mk)}'s totals in EUR.</p>
+  <p class="hint">The PDF covers spending, budget, categories and daily pattern, then lists the biggest expenses and every expense by date. The monthly summary CSV has a Month column, one column per category and a single row with ${monthName(mk)}'s totals in EUR.</p>
+  <h2 class="sec">All months</h2>
+  <button class="btn-secondary" data-a="makeMonthsCsv">${I.down} Monthly summary CSV, all months</button>
+  <p class="hint">The same table with one row per month, from your first expense until this month. You can fill in this table for past months (amounts in EUR) and import it under More → Import CSV exports: each filled cell becomes one entry for that category, dated the last day of the month.</p>
   <h2 class="sec">All expenses</h2>
   <button class="btn-secondary" data-a="makeAllCsv">${I.down} All expenses CSV</button>
-  <p class="hint">Every expense ever recorded, one per row (date, amount in EUR, category, description, account, original amount and currency). This is the best file to keep as a backup — importing it under More → Import CSV exports brings everything back exactly. Monthly summary CSVs can be imported too, as one entry per category per month.</p>`;
+  <p class="hint">Every expense ever recorded, one per row (date, amount in EUR, category, description, account, original amount and currency). This is the best file to keep as a backup — importing it under More → Import CSV exports brings everything back exactly.</p>`;
 }
 
 export function renderPage(p) {

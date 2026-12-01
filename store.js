@@ -32,16 +32,26 @@ export const CURRENCIES = [
 ];
 export const curName = code => (CURRENCIES.find(c => c[0] === code) || [code, code])[1];
 
+// ---------- CSV template (monthly summary) ----------
+// Columns: Month, SHEET_HEAD, any other categories, one blank-header column, SHEET_TAIL.
+export const SHEET_HEAD = ['Eating out', 'Groceries', 'Drinks', 'Entertainment', 'Transportation', 'Coffee', 'Clothing', 'Tech', 'Home', 'Education', 'Gifts', 'Health', 'Sports'];
+export const SHEET_TAIL = ['Subscription', 'Travel', 'Housing Cost', 'Other'];
+// Older category names that belong in a template column.
+const SHEET_ALIAS = { transport: 'transportation', subscriptions: 'subscription', housing: 'housing cost', 'housing costs': 'housing cost' };
+export const sheetKey = name => { const n = String(name || '').trim().toLowerCase().replace(/\s+/g, ' '); return SHEET_ALIAS[n] || n; };
+
 export const PALETTE = ['#007aff', '#34c759', '#ff9500', '#af52de', '#ff2d55', '#5ac8fa', '#ffcc00', '#5856d6', '#30b0c7', '#a2845e', '#ff3b30', '#8e8e93'];
 
 export function defaults() {
   const id = uid;
   const cats = [
-    ['Housing', '🏠', '#007aff'], ['Groceries', '🛒', '#34c759'], ['Eating out', '🍽️', '#ff9500'],
-    ['Transport', '🚆', '#5ac8fa'], ['Shopping', '🛍️', '#af52de'], ['Bills & utilities', '💡', '#ffcc00'],
-    ['Subscriptions', '📺', '#5856d6'], ['Health', '💊', '#ff2d55'], ['Entertainment', '🎬', '#30b0c7'],
-    ['Travel', '✈️', '#a2845e'], ['Personal care', '💇', '#ff6482'], ['Gifts', '🎁', '#ff3b30'],
-    ['Education', '📚', '#64d2ff'], ['Other', '📦', '#8e8e93'],
+    // Same order as the CSV template (SHEET_HEAD + SHEET_TAIL).
+    ['Eating out', '🍽️', '#ff9500'], ['Groceries', '🛒', '#34c759'], ['Drinks', '🍹', '#ff2d55'],
+    ['Entertainment', '🎬', '#30b0c7'], ['Transportation', '🚆', '#5ac8fa'], ['Coffee', '☕', '#a2845e'],
+    ['Clothing', '👕', '#af52de'], ['Tech', '💻', '#5856d6'], ['Home', '🛋️', '#ffcc00'],
+    ['Education', '📚', '#64d2ff'], ['Gifts', '🎁', '#ff3b30'], ['Health', '💊', '#ff6482'],
+    ['Sports', '⚽', '#34c759'], ['Subscription', '📺', '#5856d6'], ['Travel', '✈️', '#a2845e'],
+    ['Housing Cost', '🏠', '#007aff'], ['Other', '📦', '#8e8e93'],
   ].map(([name, icon, color], i) => ({ id: id(), name, icon, color, type: 'expense', order: i }));
   const accts = [['Current account', '🏦'], ['Credit card', '💳'], ['Cash', '💵'], ['Savings', '🐷']]
     .map(([name, icon], i) => ({ id: id(), name, icon, openingEUR: 0, order: i }));

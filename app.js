@@ -5,7 +5,7 @@ import {
   S, defaults, load, saveSettings, upsert, remove, uid, today, curMonth, addMonthsKey, addDays, daysInMonth, monthName,
   fmtDate, parseAmount, round2, money, dispCur, fmtE, toDisp, curToEur, eurToCur, eurOf, cat, catsOf, accounts,
   monthStats, byCategory, topN, hasBudget, totalBudgetEUR, catBudgetEUR, advance, monthlyEquivalentEUR, freqLabel, pad,
-  PALETTE, sortTx, acct,
+  PALETTE, sortTx, acct, SHEET_HEAD, SHEET_TAIL, sheetKey,
 } from './store.js';
 import {
   renderTab, renderPage, tabBar, vTxList, sTx, sBudget, sRecurring, sGoal, sGoalAdd, sAccount, sCategory, sFilter,
@@ -143,19 +143,52 @@ async function offerFile(blob, name) {
   download(file);
 }
 const csvCell = v => { const s = String(v ?? ''); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-const csvBlob = lines => new Blob(['﻿' + lines.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n'], { type: 'text/csv' });
+const csvBlob = (lines, { bom = true } = {}) => new Blob([(bom ? '\uFEFF' : '') + lines.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n'], { type: 'text/csv' });
 const monthFileName = mk => `Expense-tracker-${monthName(mk).replace(/\s+/g, '-')}.csv`;
 
-// Monthly summary: one column per category, one row with that month's sums (EUR), plus a Total.
+// Monthly summary sheet, matching the user's template: Month, the fixed categories through Sports,
+// any other categories, a column with an empty header (always there), then Subscription, Travel,
+// Housing Cost, Other. One row per month, amounts in EUR, blank where nothing was spent.
+function sheetColumns() {
+  const slot = name => ({ name, ids: [] });
+  const head = new Map(SHEET_HEAD.map(n => [n.toLowerCase(), slot(n)]));
+  const tail = new Map(SHEET_TAIL.map(n => [n.toLowerCase(), slot(n)]));
+  const extra = new Map();
+  for (const c of catsOf('expense')) {
+    const k = sheetKey(c.name);
+    const col = head.get(k) || tail.get(k) || extra.get(k) || extra.set(k, slot(c.name.trim())).get(k);
+    col.ids.push(c.id);
+  }
+  return [...head.values(), ...extra.values(), slot(''), ...tail.values()];
+}
+function sheetLines(months) {
+  const cols = sheetColumns(), other = cols[cols.length - 1];
+  const known = new Set(cols.flatMap(c => c.ids));
+  const lines = [['Month', ...cols.map(c => c.name)]];
+  for (const mk of months) {
+    const { byCat } = monthStats(mk);
+    const extraSum = Object.entries(byCat).reduce((a, [id, v]) => known.has(id) ? a : a + v, 0); // deleted categories → Other
+    lines.push([monthName(mk), ...cols.map(c => {
+      const v = c.ids.reduce((a, id) => a + (byCat[id] || 0), 0) + (c === other ? extraSum : 0);
+      return c.name && round2(v) ? v.toFixed(2) : '';
+    })]);
+  }
+  return lines;
+}
 async function exportCsv(mk) {
   if (S.tx.some(t => t.date.startsWith(mk) && (t.ratePending || typeof t.eur !== 'number'))) await resolvePending();
   const m = monthStats(mk);
-  const cols = catsOf('expense').map(c => [c.name, m.byCat[c.id] || 0]);
-  for (const [id, v] of Object.entries(m.byCat)) if (!catsOf('expense').some(c => c.id === id)) cols.push([cat(id).name, v]);
-  const head = [...cols.map(c => c[0]), 'Total'];
-  const row = [...cols.map(c => c[1].toFixed(2)), m.spent.toFixed(2)];
-  await offerFile(csvBlob([head, row]), monthFileName(mk));
+  await offerFile(csvBlob(sheetLines([mk]), { bom: false }), monthFileName(mk));
   return { count: m.count, spent: m.spent };
+}
+// Same sheet with every month from the first expense up to this month.
+async function exportMonthsCsv() {
+  if (S.tx.some(t => t.ratePending || typeof t.eur !== 'number')) await resolvePending();
+  const cm = curMonth();
+  let mk = S.tx.filter(t => t.type === 'expense').reduce((a, t) => t.date.slice(0, 7) < a ? t.date.slice(0, 7) : a, cm);
+  const months = [];
+  for (; mk <= cm; mk = addMonthsKey(mk, 1)) months.push(mk);
+  await offerFile(csvBlob(sheetLines(months), { bom: false }), `Expense-tracker-Monthly-summary-${today()}.csv`);
 }
 // Every expense ever recorded, one per row. This is the file that restores everything exactly.
 async function exportAllCsv() {
@@ -200,14 +233,41 @@ function monthFromName(name) {
   if (m) return `${m[2]}-${pad(MONTHS.indexOf(m[1]) + 1)}`;
   return null;
 }
+// "January 2025", "Jan 2025", "2025-01", "01/2025" → "2025-01"
+function monthFromLabel(v) {
+  const n = String(v || '').trim().toLowerCase();
+  let y, mo, m;
+  if ((m = n.match(/^(\d{4})-(\d{1,2})$/))) [y, mo] = [m[1], +m[2]];
+  else if ((m = n.match(/^(\d{1,2})[./](\d{4})$/))) [y, mo] = [m[2], +m[1]];
+  else if ((m = n.match(/^([a-z]{3,9})\.?[-\s]+(\d{4})$/))) [y, mo] = [m[2], MONTHS.findIndex(x => x === m[1] || (m[1].length === 3 && x.startsWith(m[1])) || (m[1] === 'sept' && x === 'september')) + 1];
+  return y && mo >= 1 && mo <= 12 ? `${y}-${pad(mo)}` : null;
+}
+const sheetAmount = v => round2(Math.abs(parseAmount(String(v || '').replace(/€|EUR/gi, ''))));
 // Reads detailed files (one expense per row: the "All expenses" CSV, or old v2 monthly CSVs)
 // and monthly summary files (category columns + one row of sums).
 async function readImportFiles(files) {
-  const out = []; let incomeSkipped = 0, badRows = 0;
+  const out = []; let incomeSkipped = 0, badRows = 0, futureSkipped = 0;
+  // Template columns go to the category the export puts in that column (e.g. "Transportation" → "Transport").
+  const catNames = catsOf('expense').map(c => c.name);
+  const sheetCat = name => catNames.find(n => n.trim().toLowerCase() === name.toLowerCase()) || catNames.find(n => sheetKey(n) === sheetKey(name)) || name;
   for (const f of files) {
     const rows = parseCsv(await f.text());
     if (rows.length < 2) continue;
     const h = rows[0].map(x => x.trim().toLowerCase());
+    if (h[0] === 'month') {
+      // Monthly summary sheet (the template): one row per month, one column per category, EUR totals.
+      const head = rows[0].map(x => x.trim());
+      for (const r of rows.slice(1)) {
+        const mk = monthFromLabel(r[0]);
+        const cells = head.map((name, i) => [name, i ? sheetAmount(r[i]) : 0]).filter(([name, eur], i) => i && name && !/^total$/i.test(name) && eur > 0);
+        if (!cells.length) continue; // empty month row
+        if (!mk) { badRows++; continue; }
+        if (mk > curMonth()) { futureSkipped++; continue; }
+        const date = mk === curMonth() ? today() : `${mk}-${pad(daysInMonth(mk))}`;
+        for (const [name, eur] of cells) out.push({ date, eur, catName: sheetCat(name), acctName: '', note: `${monthName(mk)} total`, amount: eur, currency: 'EUR', month: mk });
+      }
+      continue;
+    }
     const iD = h.findIndex(x => x.startsWith('date'));
     const iM = h.findIndex(x => x.startsWith('amount'));
     if (iD >= 0 && iM >= 0) {
@@ -236,14 +296,14 @@ async function readImportFiles(files) {
       head.forEach((name, i) => {
         if (!name || /^total$/i.test(name)) return;
         const eur = round2(Math.abs(parseAmount(vals[i])));
-        if (eur > 0) out.push({ date, eur, catName: name, acctName: '', note: `${monthName(mk)} total`, amount: eur, currency: 'EUR' });
+        if (eur > 0) out.push({ date, eur, catName: name, acctName: '', note: `${monthName(mk)} total`, amount: eur, currency: 'EUR', month: mk });
       });
     }
   }
-  return { out, incomeSkipped, badRows };
+  return { out, incomeSkipped, badRows, futureSkipped };
 }
 async function importCsv(files) {
-  const { out, incomeSkipped, badRows } = await readImportFiles(files);
+  const { out, incomeSkipped, badRows, futureSkipped } = await readImportFiles(files);
   const low = x => String(x || '').trim().toLowerCase();
   // Skip anything already on the device, so importing the same file twice is harmless.
   const have = {};
@@ -260,7 +320,13 @@ async function importCsv(files) {
   const acctByName = Object.fromEntries(S.accts.map(a => [low(a.name), a]));
   const newCats = uniq(fresh.map(r => r.catName).filter(n => !catByName[low(n)]));
   const newAccts = uniq(fresh.map(r => r.acctName).filter(n => n && !acctByName[low(n)]));
+  // Monthly totals land on top of whatever is already recorded for that month, so say which months overlap.
+  const totalMonths = new Set(fresh.filter(r => r.month).map(r => r.month));
+  const overlap = [...new Set(S.tx.filter(t => t.type === 'expense' && !t.imported && totalMonths.has(t.date.slice(0, 7))).map(t => t.date.slice(0, 7)))].sort();
   const extra = [dupes && `${dupes} already here (skipped)`, incomeSkipped && `${incomeSkipped} income rows skipped`, badRows && `${badRows} unreadable rows skipped`,
+    futureSkipped && `${futureSkipped} future month${futureSkipped === 1 ? '' : 's'} skipped`,
+    totalMonths.size && `Monthly totals for ${totalMonths.size} month${totalMonths.size === 1 ? '' : 's'}`,
+    overlap.length && `These months already have expenses, the totals are added on top: ${overlap.map(k => monthName(k)).join(', ')}`,
     newCats.length && `New categories: ${newCats.join(', ')}`, newAccts.length && `New accounts: ${newAccts.join(', ')}`].filter(Boolean);
   if (!confirm(`Import ${fresh.length} expense${fresh.length === 1 ? '' : 's'}?${extra.length ? '\n\n' + extra.join('\n') : ''}`)) return 0;
 
@@ -673,6 +739,7 @@ const A = {
   },
   makeCsv(el) { exportCsv(el.dataset.v); },
   makeAllCsv() { exportAllCsv(); },
+  makeMonthsCsv() { exportMonthsCsv(); },
   importCsv() { importFromWelcome = sheetKind === 'welcome'; csvInput.value = ''; csvInput.click(); },
   makePdf(el) { exportPdf(el.dataset.v); },
   async shareFile() {
