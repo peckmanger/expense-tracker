@@ -91,8 +91,14 @@ export async function remove(kind, id) {
 }
 
 // ---------- utils ----------
+// Record ids. crypto.randomUUID needs a secure context (https), so fall back to a v4 UUID built
+// from crypto.getRandomValues, which works everywhere. Avoids non-crypto randomness (CodeQL: insecure randomness).
 export function uid() {
-  return (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const pad = n => String(n).padStart(2, '0');
