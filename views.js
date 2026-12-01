@@ -4,7 +4,7 @@ import {
   monthName, fmtDate, dayLabel, daysBetween, startOfWeek, money, dispCur, fmtE, toDisp, eurToCur, curToEur, eurOf, rate,
   cat, acct, catsOf, accounts, sumRange, monthStats, byCategory, topN, accountBalanceEUR, hasBudget, counted, budgetFor, budgetSource,
   totalBudgetEUR, catBudgetEUR, monthlyEquivalentEUR, occurrences, freqLabel, ymd, fmtT, fmtAxis, joe, spentByAccount,
-  travelCur, foreignNote, monthTx,
+  travelCur, foreignNote, monthTx, trips, trip, tripTx, activeTrip,
 } from './store.js';
 import { lineChart, barChart, donut } from './charts.js';
 import * as fx from './fx.js';
@@ -72,7 +72,8 @@ const fxNote = (list, cls = 'fx-note') => { const n = joe() ? '' : foreignNote(l
 export function txRow(t) {
   const c = cat(t.categoryId), a = acct(t.accountId);
   const title = t.note || c.name;
-  const sub = [t.note ? c.name : null, a && a.name].filter(Boolean).join(' • ');
+  const tr = trip(t.tripId);
+  const sub = [t.note ? c.name : null, tr && `${tr.icon || '✈️'} ${tr.name}`, a && a.name].filter(Boolean).join(' • ');
   const orig = t.currency !== dispCur() ? money(t.amount, t.currency) : '';
   return `<button class="row" data-a="editTx" data-id="${t.id}">${icon(c)}
     <span class="grow"><span class="t1">${esc(title)}</span><span class="t2">${esc(sub)}${t.recurringId ? ' • ↻' : ''}</span></span>
@@ -428,6 +429,7 @@ export function vMore() {
     ${moreRow(I.budget, 'Budgets', 'Monthly limits', 'editBudget', hasBudget() ? fmtT(totalBudgetEUR(), { whole: true }) : 'Not set')}
     ${moreRow(I.wallet, 'Accounts', 'Cash, current account, savings…', 'push', String(S.accts.length), 'data-v="accounts"')}
     ${moreRow(I.tag, 'Categories', 'Edit, add and recolour', 'push', String(catsOf('expense').length), 'data-v="categories"')}
+    ${moreRow(I.plane, 'Trips', 'Tag expenses with a trip and export them', 'push', activeTrip() ? esc(trip(activeTrip()).name) : String(trips().length || ''), 'data-v="trips"')}
   </section>
   <h2 class="sec">Preferences</h2>
   <section class="card list">
@@ -609,6 +611,23 @@ export function vCategories() {
     return `<button class="row" data-a="editCategory" data-id="${c.id}">${icon(c)}<span class="grow"><span class="t1">${esc(c.name)}</span><span class="t2">${n} expense${n === 1 ? '' : 's'}${c.excluded ? ' · not counted in spending' : ''}${catBudgetEUR(c.id) ? ' · limit ' + fmtT(catBudgetEUR(c.id), { whole: true }) : ''}</span></span>${I.chevR}</button>`; }).join('')}</section>`;
 }
 
+// Dates a list of expenses covers, e.g. "3 – 12 Jul 2026".
+export function dateSpan(list) {
+  if (!list.length) return '';
+  const a = list[0].date, b = list[list.length - 1].date;
+  if (a === b) return fmtDate(a);
+  const sameYear = a.slice(0, 4) === b.slice(0, 4);
+  return `${fmtDate(a, sameYear ? { day: 'numeric', month: 'short' } : undefined)} – ${fmtDate(b)}`;
+}
+export function vTrips() {
+  const list = trips(), cur = activeTrip();
+  return `${header('Trips', { back: true, right: iconBtn(I.plus, 'newTrip', 'aria-label="Add trip"') })}
+  <p class="hint">Tag expenses with a trip to keep them together, then export just that trip as a CSV or PDF. Pick a current trip and new expenses are tagged with it until you turn it off. This works alongside the travel currency.</p>
+  ${list.length ? `<section class="card">${list.map(tr => { const tx = tripTx(tr.id), sum = tx.reduce((a, t) => a + eurOf(t), 0);
+    return `<button class="row" data-a="editTrip" data-id="${tr.id}"><span class="ic" style="--c:#30b0c7">${esc(tr.icon || '✈️')}</span><span class="grow"><span class="t1">${esc(tr.name)}${tr.id === cur ? ' <span class="cnt">current</span>' : ''}</span><span class="t2">${tx.length} expense${tx.length === 1 ? '' : 's'}${tx.length ? ' · ' + dateSpan(tx) : ''}</span></span><span class="amt"><span>${fmtT(sum)}</span></span>${I.chevR}</button>`; }).join('')}</section>`
+    : empty('✈️', 'No trips yet', 'Add a trip, then pick it when you add an expense.', `<button class="btn-primary" data-a="newTrip">Add trip</button>`)}`;
+}
+
 export function vCurrencies() {
   const st = S.settings, q = S.ui.curSearch.trim().toLowerCase();
   const list = CURRENCIES.filter(([c, n]) => !q || c.toLowerCase().includes(q) || n.toLowerCase().includes(q));
@@ -643,6 +662,11 @@ export function vReports() {
   <button class="btn-primary" data-a="makePdf" data-v="${mk}">${I.doc} Create PDF report</button>
   <button class="btn-secondary" data-a="makeCsv" data-v="${mk}">${I.down} Monthly summary CSV</button>
   <p class="hint">The PDF covers spending, budget, categories and daily pattern, then lists the biggest expenses and every expense by date. The monthly summary CSV has a Month column, one column per category and a single row with ${monthName(mk)}'s totals in ${S.settings.defaultCurrency}. Amounts recorded in other currencies are shown in the PDF as small notes; the CSV only has ${S.settings.defaultCurrency}.</p>
+  ${trips().length ? `<h2 class="sec">Trips</h2>
+  <section class="card list"><label class="field"><span>Trip</span><select id="reportTrip" data-change="reportTrip">${trips().map(tr => `<option value="${tr.id}" ${tr.id === (S.ui.reportTrip || activeTrip()) ? 'selected' : ''}>${esc(tr.icon || '✈️')} ${esc(tr.name)}</option>`).join('')}</select></label></section>
+  <button class="btn-secondary" data-a="makeTripPdf">${I.doc} Trip PDF report</button>
+  <button class="btn-secondary" data-a="makeTripCsv">${I.down} Trip expenses CSV</button>
+  <p class="hint">Only the expenses tagged with that trip, whatever month they are in. Amounts are in ${S.settings.defaultCurrency}, with the amount and currency each one was recorded in.</p>` : ''}
   <h2 class="sec">All months</h2>
   <button class="btn-secondary" data-a="makeMonthsCsv">${I.down} Monthly summary CSV, all months</button>
   <p class="hint">The same table with one row per month, from your first expense until this month. You can fill in this table for past months (amounts in ${S.settings.defaultCurrency}) and import it under More → Import CSV exports: each filled cell becomes one entry for that category, dated the last day of the month.</p>
@@ -652,7 +676,7 @@ export function vReports() {
 }
 
 export function renderPage(p) {
-  return ({ calendar: vCalendar, subs: vSubs, goals: vGoals, accounts: vAccounts, categories: vCategories, currencies: vCurrencies, reports: vReports }[p] || vHome)();
+  return ({ calendar: vCalendar, subs: vSubs, goals: vGoals, accounts: vAccounts, categories: vCategories, currencies: vCurrencies, reports: vReports, trips: vTrips }[p] || vHome)();
 }
 export function renderTab(t) {
   return ({ home: vHome, tx: vTx, budgets: vBudgets, insights: vInsights, more: vMore }[t] || vHome)();
@@ -668,6 +692,7 @@ const curOptions = (sel) => {
 };
 const acctOptions = sel => accounts().map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.icon)} ${esc(a.name)}</option>`).join('');
 const catChips = (type, sel, action = 'pickCat') => `<div class="cat-grid">${catsOf(type).map(c => `<button type="button" class="chip${c.id === sel ? ' on' : ''}" data-a="${action}" data-id="${c.id}" style="${tint(c.color)}"><span>${esc(c.icon)}</span><small>${esc(c.name)}</small></button>`).join('')}</div>`;
+const tripOptions = sel => `<option value="">No trip</option>${trips().map(tr => `<option value="${tr.id}" ${tr.id === sel ? 'selected' : ''}>${esc(tr.icon || '✈️')} ${esc(tr.name)}</option>`).join('')}`;
 const amtVal = v => (v || v === 0) && v !== '' ? String(v) : '';
 
 export function sTx(d) {
@@ -679,6 +704,7 @@ export function sTx(d) {
   <div class="card list form">
     <label class="field"><span>Date</span><input type="date" name="date" value="${d.date}" data-change="convHint"></label>
     <label class="field"><span>Account</span><select name="accountId">${acctOptions(d.accountId)}</select></label>
+    ${trips().length || d.tripId ? `<label class="field"><span>Trip</span><select name="tripId">${tripOptions(d.tripId)}</select></label>` : ''}
     <label class="field"><span>Note</span><input name="note" placeholder="e.g. Tesco, Netflix" value="${esc(d.note || '')}" autocomplete="off"></label>
     ${!d.id ? `<label class="field"><span>Repeat</span><select name="repeat" data-change="repeat"><option value="never">Never</option><option value="weekly">Every week</option><option value="monthly">Every month</option><option value="yearly">Every year</option></select></label>
     <label class="field sub-row" hidden><span>It's a subscription</span><input type="checkbox" name="isSub" class="switch"></label>` : ''}
@@ -760,6 +786,23 @@ export function sAccount(d) {
   </div>
   <button class="btn-primary" data-a="saveAccount">${d.id ? 'Save' : 'Add account'}</button>
   ${d.id ? `<button class="btn-danger" data-a="deleteAccount">Delete account</button>` : ''}`;
+}
+
+export function sTrip(d) {
+  const tx = d.id ? tripTx(d.id) : [], sum = tx.reduce((a, t) => a + eurOf(t), 0);
+  return `${sheetHead(d.id ? 'Edit trip' : 'New trip')}
+  <div class="card list form">
+    <label class="field"><span>Name</span><input name="name" placeholder="e.g. Lisbon 2026" value="${esc(d.name || '')}" autocomplete="off"></label>
+    <label class="field"><span>Emoji</span><input name="icon" class="num" maxlength="4" value="${esc(d.icon || '✈️')}"></label>
+    <label class="field"><span>Current trip</span><input type="checkbox" name="isActive" class="switch" ${d.id ? (activeTrip() === d.id ? 'checked' : '') : 'checked'}></label>
+  </div>
+  <p class="hint">While this is the current trip, new expenses are tagged with it. You can always change the trip on an expense.</p>
+  <button class="btn-primary" data-a="saveTrip">${d.id ? 'Save' : 'Add trip'}</button>
+  ${d.id ? `${tx.length ? `<h2 class="sec">Export</h2>
+  <p class="hint">${tx.length} expense${tx.length === 1 ? '' : 's'} · ${dateSpan(tx)} · ${fmtT(sum)}</p>
+  <button class="btn-secondary" data-a="makeTripPdf" data-id="${d.id}">${I.doc} Trip PDF report</button>
+  <button class="btn-secondary" data-a="makeTripCsv" data-id="${d.id}">${I.down} Trip expenses CSV</button>` : ''}
+  <button class="btn-danger" data-a="deleteTrip">Delete trip</button>` : ''}`;
 }
 
 export function sCategory(d) {
