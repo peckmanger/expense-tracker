@@ -2,7 +2,7 @@
 import {
   S, CURRENCIES, curName, PALETTE, esc, pad, today, parseD, curMonth, addMonthsKey, addDays, daysInMonth,
   monthName, fmtDate, dayLabel, daysBetween, startOfWeek, money, dispCur, fmtE, toDisp, eurToCur, curToEur, eurOf, rate,
-  cat, acct, catsOf, accounts, sumRange, monthStats, byCategory, topN, accountBalanceEUR, hasBudget, counted,
+  cat, acct, catsOf, accounts, sumRange, monthStats, byCategory, topN, accountBalanceEUR, hasBudget, counted, budgetFor, budgetSource,
   totalBudgetEUR, catBudgetEUR, monthlyEquivalentEUR, occurrences, freqLabel, ymd, fmtT, fmtAxis, joe, spentByAccount,
 } from './store.js';
 import { lineChart, barChart, donut } from './charts.js';
@@ -229,7 +229,8 @@ export function vTx() {
 // =====================================================================
 export function vBudgets() {
   const mk = S.ui.budgetMonth || curMonth(), isCur = mk === curMonth();
-  const m = monthStats(mk), B = totalBudgetEUR(), hasB = hasBudget(), mode = S.settings.budget.mode;
+  const m = monthStats(mk), B = totalBudgetEUR(mk), hasB = hasBudget(mk), mode = budgetFor(mk).mode;
+  const src = budgetSource(mk), from = src && src !== mk && src !== '0000-00' ? ` · since ${monthName(src, 'short')}` : '';
   const dim = daysInMonth(mk), dayN = isCur ? +today().slice(8) : dim;
   const left = B - m.spent, used = B > 0 ? m.spent / B : 0;
   const barColor = used > 1 ? 'var(--red)' : used > 0.85 ? 'var(--orange)' : 'var(--green)';
@@ -237,10 +238,10 @@ export function vBudgets() {
 
   let top;
   if (!hasB) {
-    top = `<section class="card">${empty('🎯', 'No budget yet', 'Set one total monthly budget, or a limit for each category.', `<button class="btn-primary" data-a="editBudget">Set budget</button>`)}</section>`;
+    top = `<section class="card">${empty('🎯', 'No budget yet', 'Set one total monthly budget, or a limit for each category.', `<button class="btn-primary" data-a="editBudget" data-v="${mk}">Set budget</button>`)}</section>`;
   } else {
     top = `<section class="card budget-card">
-      <div class="row-sb"><span class="muted">Monthly budget${mode === 'category' ? ' · by category' : ''}</span><button class="txt-btn" data-a="editBudget">Edit</button></div>
+      <div class="row-sb"><span class="muted">${isCur ? 'Monthly budget' : `Budget for ${monthName(mk, 'long', false)}`}${mode === 'category' ? ' · by category' : ''}${src === mk && !isCur ? ' · set for this month' : from}</span><button class="txt-btn" data-a="editBudget" data-v="${mk}">Edit</button></div>
       <div class="row-sb baseline"><span class="big">${fmtT(B, { whole: true })}</span><span class="${left >= 0 ? 'g' : 'r'} strong">${fmtT(Math.abs(left))} ${left >= 0 ? 'left' : 'over'}</span></div>
       ${bar(used * 100, barColor)}
       <div class="row-sb muted small"><span>Spent ${fmtT(m.spent)}</span><span>${Math.round(used * 100)}%${isCur ? ` · day ${dayN} of ${dim}` : ''}</span></div>
@@ -249,7 +250,7 @@ export function vBudgets() {
 
   // categories
   const spentBy = m.byCat;
-  let rows = catsOf('expense').map(c => ({ c, spent: spentBy[c.id] || 0, limit: catBudgetEUR(c.id) }));
+  let rows = catsOf('expense').map(c => ({ c, spent: spentBy[c.id] || 0, limit: catBudgetEUR(c.id, mk) }));
   if (spentBy['']) rows.push({ c: cat(''), spent: spentBy[''], limit: 0 });
   rows = rows.filter(r => r.spent > 0 || r.limit > 0).sort((a, b) => (b.limit ? b.spent / b.limit : 0) - (a.limit ? a.spent / a.limit : 0) || b.spent - a.spent);
   const catHtml = rows.length ? rows.map(({ c, spent, limit }) => {
@@ -329,10 +330,12 @@ export function vInsights() {
     yFmt: yf, h: 160,
   });
   // budget vs actual (6 months)
+  // Each month is compared with its own budget (dashed line per month).
   const B = totalBudgetEUR(), hasB = hasBudget();
   const m6 = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5));
-  const bva = barChart({ labels: m6.map(k => monthName(k, 'short', false)), groups: m6.map(k => { const s = monthStats(k).spent; return [{ value: s, color: hasB && s > B ? 'var(--red)' : 'var(--green)' }]; }), ref: hasB ? B : null, yFmt: yf, h: 150 });
-  const catRows = hasB && S.settings.budget.mode === 'category'
+  const b6 = m6.map(k => hasBudget(k) ? totalBudgetEUR(k) : null);
+  const bva = barChart({ labels: m6.map(k => monthName(k, 'short', false)), groups: m6.map((k, i) => { const s = monthStats(k).spent; return [{ value: s, color: b6[i] && s > b6[i] ? 'var(--red)' : 'var(--green)' }]; }), ref: b6.some(v => v) ? b6 : null, yFmt: yf, h: 150 });
+  const catRows = hasB && budgetFor().mode === 'category'
     ? catsOf('expense').filter(c => catBudgetEUR(c.id) > 0).map(c => { const s = monthStats(mk).byCat[c.id] || 0, l = catBudgetEUR(c.id); return `<div class="mini-row"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="${s > l ? 'r' : 'muted'}">${fmtT(s, { whole: true })} / ${fmtT(l, { whole: true })}</span></div>`; }).join('')
     : '';
   // category over time (stacked)
@@ -466,7 +469,7 @@ function scheduledRows(dateFrom, dateTo) {
 // Apple-Calendar-style day cell: number + one small dot.
 // grey dot = spent that day, red dot = spent more than the daily share of the monthly budget,
 // hollow dot = a recurring payment is scheduled. Today = blue number, selected = blue ring.
-function dailyBudgetEUR(ds) { return hasBudget() ? totalBudgetEUR() / daysInMonth(ds.slice(0, 7)) : 0; }
+function dailyBudgetEUR(ds) { const mk = ds.slice(0, 7); return hasBudget(mk) ? totalBudgetEUR(mk) / daysInMonth(mk) : 0; }
 function dayCell(ds, spent, { t, sel, sched, action }) {
   const lim = dailyBudgetEUR(ds);
   const dot = spent > 0 ? (lim && spent > lim ? 'over' : 'spent') : (sched ? 'sched' : '');
@@ -516,11 +519,11 @@ export function vCalendar() {
   } else {
     const y = S.ui.calYear || +t.slice(0, 4);
     const months = Array.from({ length: 12 }, (_, i) => `${y}-${pad(i + 1)}`);
-    const per = months.map(k => monthStats(k).spent), B = hasBudget() ? totalBudgetEUR() : 0;
+    const per = months.map(k => monthStats(k).spent), Bs = months.map(k => hasBudget(k) ? totalBudgetEUR(k) : 0), B = Bs.some(v => v);
     total = per.reduce((a, v) => a + v, 0);
     const selM = S.ui.calSelMonth && S.ui.calSelMonth.startsWith(String(y)) ? S.ui.calSelMonth : (t.startsWith(String(y)) ? t.slice(0, 7) : `${y}-01`);
     title = String(y);
-    body = `<div class="cal-legend"><span><i class="dot spent"></i>Spent</span>${B ? `<span><i class="dot over"></i>Over budget</span>` : ''}</div><div class="year-grid">${months.map((k, i) => `<button class="ymon${k === t.slice(0, 7) ? ' today' : ''}${k === selM ? ' sel' : ''}${k > t.slice(0, 7) ? ' fut' : ''}" data-a="calSelMonth" data-v="${k}"><b>${monthName(k, 'short', false)}</b><small>${per[i] ? compactT(per[i]) : '–'}</small><i class="dot ${per[i] > 0 ? (B && per[i] > B ? 'over' : 'spent') : ''}"></i></button>`).join('')}</div>
+    body = `<div class="cal-legend"><span><i class="dot spent"></i>Spent</span>${B ? `<span><i class="dot over"></i>Over budget</span>` : ''}</div><div class="year-grid">${months.map((k, i) => `<button class="ymon${k === t.slice(0, 7) ? ' today' : ''}${k === selM ? ' sel' : ''}${k > t.slice(0, 7) ? ' fut' : ''}" data-a="calSelMonth" data-v="${k}"><b>${monthName(k, 'short', false)}</b><small>${per[i] ? compactT(per[i]) : '–'}</small><i class="dot ${per[i] > 0 ? (Bs[i] && per[i] > Bs[i] ? 'over' : 'spent') : ''}"></i></button>`).join('')}</div>
       
       <div class="cal-h">${monthName(selM)} · ${fmtT(per[+selM.slice(5) - 1])}</div>
       <section class="card">${catGroups(exp(selM + '-01', selM + '-31')) || '<div class="muted small pad">No spending this month.</div>'}</section>`;
@@ -673,10 +676,14 @@ export function sTx(d) {
   ${d.id ? `<button class="btn-danger" data-a="deleteTx">Delete expense</button>` : ''}`;
 }
 
-export function sBudget() {
-  const b = S.settings.budget, dc = dispCur();
+export function sBudget(mk = curMonth()) {
+  const b = budgetFor(mk), dc = dispCur(), isCur = mk === curMonth(), src = budgetSource(mk);
   const conv = v => { const n = +v || 0; if (!n) return ''; return Math.round(eurToCur(curToEur(n, b.currency), dc) * 100) / 100; };
-  return `${sheetHead('Monthly budget')}
+  const when = isCur
+    ? `Applies to ${monthName(mk, 'long', false)} and the months after it until you change it. Earlier months keep their own budgets.`
+    : `Only changes ${monthName(mk)}. Other months keep their own budgets.`;
+  return `${sheetHead(isCur ? 'Monthly budget' : `Budget · ${monthName(mk)}`)}
+  <p class="hint">${when}</p>
   ${seg([['total', 'One total budget'], ['category', 'Per category']], b.mode, 'budgetMode', 'seg-wide')}
   <div id="budTotal" ${b.mode === 'total' ? '' : 'hidden'}>
     <p class="hint">One limit for all your spending each month.</p>
@@ -687,7 +694,8 @@ export function sBudget() {
     <div class="card list form">${catsOf('expense').filter(c => !c.excluded).map(c => `<label class="field"><span>${esc(c.icon)} ${esc(c.name)}</span><input class="num" inputmode="decimal" data-cat="${c.id}" placeholder="—" value="${conv(b.perCategory[c.id])}"><em>${dc}</em></label>`).join('')}</div>
   </div>
   <button class="btn-primary" data-a="saveBudget">Save budget</button>
-  ${hasBudget() ? `<button class="btn-danger" data-a="clearBudget">Remove budget</button>` : ''}`;
+  ${src === mk && budgetSource(addMonthsKey(mk, -1)) ? `<button class="btn-secondary" data-a="inheritBudget">Use ${monthName(addMonthsKey(mk, -1), 'long', false)}'s budget</button>` : ''}
+  ${hasBudget(mk) ? `<button class="btn-danger" data-a="clearBudget">${isCur ? 'Remove budget' : `Remove budget for ${monthName(mk, 'long', false)}`}</button>` : ''}`;
 }
 
 export function sRecurring(d) {

@@ -4,7 +4,7 @@ import * as fx from './fx.js';
 import {
   S, defaults, load, saveSettings, upsert, remove, uid, today, curMonth, addMonthsKey, addDays, daysInMonth, monthName,
   fmtDate, parseAmount, round2, money, dispCur, fmtE, toDisp, curToEur, eurToCur, eurOf, cat, catsOf, accounts,
-  monthStats, byCategory, topN, hasBudget, totalBudgetEUR, catBudgetEUR, advance, monthlyEquivalentEUR, freqLabel, pad,
+  monthStats, byCategory, topN, hasBudget, totalBudgetEUR, catBudgetEUR, budgetFor, setBudget, removeCatBudget, advance, monthlyEquivalentEUR, freqLabel, pad,
   PALETTE, sortTx, acct, SHEET_HEAD, SHEET_TAIL, sheetKey, exportCur, exportCurSetting, toExport, fmtX, esc, rate,
 } from './store.js';
 import {
@@ -15,7 +15,7 @@ import { buildReportPDF } from './report.js';
 
 const $ = id => document.getElementById(id);
 const main = $('main'), tabbar = $('tabbar'), fab = $('fab'), sheetWrap = $('sheetWrap'), sheet = $('sheet'), toastEl = $('toast');
-let sheetKind = null, budgetMode = null, pendingFile = null, lastDay = today(), toastTimer = null, promptActive = false;
+let sheetKind = null, budgetMode = null, budgetMk = null, pendingFile = null, lastDay = today(), toastTimer = null, promptActive = false;
 let importFromWelcome = false;
 // The sheet is a <form> only for native field behaviour; never let it submit and reload the page.
 // (Done here rather than with onsubmit="" in index.html, which the Content-Security-Policy blocks.)
@@ -399,7 +399,7 @@ function reportData(mk) {
   // The PDF is an export, so it includes categories that are excluded from spending.
   // Only the budget comparison leaves them out, the same as in the app.
   const m = monthStats(mk, true), pk = addMonthsKey(mk, -1), p = monthStats(pk, true);
-  const B = totalBudgetEUR(), hasB = hasBudget(), left = B - monthStats(mk).spent, dim = daysInMonth(mk);
+  const B = totalBudgetEUR(mk), hasB = hasBudget(mk), left = B - monthStats(mk).spent, dim = daysInMonth(mk);
   const isCur = mk === curMonth(), daysUsed = isCur ? +today().slice(8) : dim;
   const chg = p.spent > 0 ? (m.spent - p.spent) / p.spent : null;
   const green = '#248a3d', red = '#d70015';
@@ -408,7 +408,7 @@ function reportData(mk) {
   for (const t of S.tx) if (t.type === 'expense' && t.date.startsWith(mk)) daily[+t.date.slice(8) - 1] += eurOf(t);
   const busiest = daily.reduce((bi, v, i) => (v > daily[bi] ? i : bi), 0);
   const zero = daily.slice(0, daysUsed).filter(v => v === 0).length;
-  const months = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5)).map(k => { const v = monthStats(k, true).spent; return { label: monthName(k, 'short', false), value: v, valueStr: v ? fmtX(v, { compact: true }) : '' }; });
+  const months = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5)).map(k => { const v = monthStats(k, true).spent; return { label: monthName(k, 'short', false), value: v, valueStr: v ? fmtX(v, { compact: true }) : '', budget: hasBudget(k) ? totalBudgetEUR(k) : 0 }; });
   const monthExp = S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk)).sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
   const all = [];
   for (const t of monthExp) {
@@ -434,9 +434,9 @@ function reportData(mk) {
       { label: `vs ${monthName(pk, 'long', false)}`, value: chg == null ? '–' : `${chg <= 0 ? '↓' : '↑'} ${Math.abs(Math.round(chg * 100))}%`, color: chg == null ? undefined : chg <= 0 ? green : red, sub: `${monthName(pk, 'short', false)}: ${fmtX(p.spent, { whole: true })}` },
       cats[0] ? { label: 'Top category', value: `${cats[0].cat.icon} ${cats[0].cat.name}`, sub: `${fmtX(cats[0].value)} · ${Math.round(cats[0].value / (m.spent || 1) * 100)}% of spend` } : { label: 'Top category', value: '–', sub: '' },
     ],
-    cats: cats.map(x => ({ name: x.cat.name, icon: x.cat.icon, color: x.cat.color, value: x.value, valueStr: fmtX(x.value), budget: catBudgetEUR(x.cat.id), budgetStr: fmtX(catBudgetEUR(x.cat.id), { whole: true }) })),
+    cats: cats.map(x => ({ name: x.cat.name, icon: x.cat.icon, color: x.cat.color, value: x.value, valueStr: fmtX(x.value), budget: catBudgetEUR(x.cat.id, mk), budgetStr: fmtX(catBudgetEUR(x.cat.id, mk), { whole: true }) })),
     catsDonut: topN(cats, 6).map(x => ({ value: x.value, color: x.cat.color })),
-    hasCatBudgets: hasB && S.settings.budget.mode === 'category',
+    hasCatBudgets: hasB && budgetFor(mk).mode === 'category',
     spentShort: fmtX(m.spent, { compact: true }),
     daily, dailyBudget: hasB ? B / dim : null,
     dailyNote: m.spent ? `Busiest day: ${fmtDate(`${mk}-${pad(busiest + 1)}`, { weekday: 'short', day: 'numeric', month: 'short' })} (${fmtX(daily[busiest])}). ${zero} day${zero === 1 ? '' : 's'} with no spending.${hasB ? ` Dashed line = even daily share of your budget (${fmtX(B / dim)}).` : ''}` : 'No spending recorded this month.',
@@ -519,7 +519,8 @@ const A = {
     if (next > curMonth()) return;
     S.ui.budgetMonth = next; render();
   },
-  editBudget() { budgetMode = S.settings.budget.mode; openSheet(sBudget(), 'budget'); },
+  // Edits the month shown in Budgets (data-v), or the current month from elsewhere.
+  editBudget(el) { budgetMk = (el && el.dataset.v) || curMonth(); budgetMode = budgetFor(budgetMk).mode; openSheet(sBudget(budgetMk), 'budget'); },
   budgetMode(el) {
     budgetMode = el.dataset.v;
     sheet.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.v === budgetMode));
@@ -531,13 +532,17 @@ const A = {
     const total = round2(parseAmount(val('total')));
     if (budgetMode === 'total' && !(total > 0)) return toast('Enter a monthly amount');
     if (budgetMode === 'category' && !Object.keys(per).length) return toast('Set at least one category limit');
-    S.settings.budget = { mode: budgetMode, total, perCategory: per, currency: dispCur() };
-    await saveSettings(); closeSheet(); render(); toast('Budget saved');
+    setBudget(budgetMk, { mode: budgetMode, total, perCategory: per, currency: dispCur() });
+    await saveSettings(); closeSheet(); render(); toast(budgetMk < curMonth() ? `Budget saved for ${monthName(budgetMk, 'long', false)}` : 'Budget saved');
   },
   async clearBudget() {
-    if (!confirm('Remove your budget?')) return;
-    S.settings.budget = { mode: 'total', total: 0, perCategory: {}, currency: dispCur() };
+    if (!confirm(budgetMk < curMonth() ? `Remove the budget for ${monthName(budgetMk)}?` : 'Remove your budget from this month on?')) return;
+    setBudget(budgetMk, { mode: 'total', total: 0, perCategory: {}, currency: dispCur() });
     await saveSettings(); closeSheet(); render();
+  },
+  async inheritBudget() {
+    setBudget(budgetMk, null);
+    await saveSettings(); closeSheet(); render(); toast(`${monthName(budgetMk, 'long', false)} follows the month before again`);
   },
 
   // transactions
@@ -716,7 +721,7 @@ const A = {
     if (!confirm(used.length ? `Delete "${d.name}"? Its ${used.length} expenses move to "${target.name}".` : `Delete "${d.name}"?`)) return;
     for (const t of used) { t.categoryId = target.id; await upsert('tx', t); }
     for (const r of S.recur.filter(r => r.categoryId === d.id)) { r.categoryId = target.id; await upsert('recur', r); }
-    if (S.settings.budget.perCategory[d.id]) { delete S.settings.budget.perCategory[d.id]; await saveSettings(); }
+    if (removeCatBudget(d.id)) await saveSettings();
     await remove('cats', d.id); closeSheet(); render();
   },
 
@@ -788,7 +793,7 @@ const A = {
     const st = S.settings;
     st.defaultCurrency = cur;
     st.currencies = [...new Set([cur, 'EUR', 'GBP', 'USD'])];
-    st.budget = { mode: 'total', total: b > 0 ? b : 0, perCategory: {}, currency: cur };
+    if (b > 0) setBudget(curMonth(), { mode: 'total', total: b, perCategory: {}, currency: cur });
     st.onboarded = true;
     st.lastCsvPromptMonth = curMonth();
     await saveSettings();
