@@ -5,7 +5,7 @@ import {
   S, defaults, load, saveSettings, upsert, remove, uid, today, curMonth, addMonthsKey, addDays, daysInMonth, monthName,
   fmtDate, parseAmount, round2, money, dispCur, fmtE, toDisp, curToEur, eurToCur, eurOf, cat, catsOf, accounts,
   monthStats, byCategory, topN, hasBudget, totalBudgetEUR, catBudgetEUR, advance, monthlyEquivalentEUR, freqLabel, pad,
-  PALETTE, sortTx, acct, SHEET_HEAD, SHEET_TAIL, sheetKey,
+  PALETTE, sortTx, acct, SHEET_HEAD, SHEET_TAIL, sheetKey, exportCur, exportCurSetting, toExport, fmtX, esc, rate,
 } from './store.js';
 import {
   renderTab, renderPage, tabBar, vTxList, sTx, sBudget, sRecurring, sGoal, sGoalAdd, sAccount, sCategory, sFilter,
@@ -17,6 +17,9 @@ const $ = id => document.getElementById(id);
 const main = $('main'), tabbar = $('tabbar'), fab = $('fab'), sheetWrap = $('sheetWrap'), sheet = $('sheet'), toastEl = $('toast');
 let sheetKind = null, budgetMode = null, pendingFile = null, lastDay = today(), toastTimer = null, promptActive = false;
 let importFromWelcome = false;
+// The sheet is a <form> only for native field behaviour; never let it submit and reload the page.
+// (Done here rather than with onsubmit="" in index.html, which the Content-Security-Policy blocks.)
+sheet.addEventListener('submit', e => e.preventDefault());
 
 // Hidden picker for CSV imports (created here so index.html doesn't need to change).
 const csvInput = document.createElement('input');
@@ -75,7 +78,7 @@ const val = name => (field(name) ? field(name).value : '');
 
 function toast(title, { sub = '', actions = [], persist = false } = {}) {
   clearTimeout(toastTimer);
-  toastEl.innerHTML = `<span class="grow">${title}${sub ? `<small>${sub}</small>` : ''}</span>${actions.map(([l, a, alt]) => `<button class="tbtn${alt ? ' alt' : ''}" data-a="${a}">${l}</button>`).join('')}<button class="tx" data-a="toastClose" aria-label="Close">${I.x}</button>`;
+  toastEl.innerHTML = `<span class="grow">${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</span>${actions.map(([l, a, alt]) => `<button class="tbtn${alt ? ' alt' : ''}" data-a="${esc(a)}">${esc(l)}</button>`).join('')}<button class="tx" data-a="toastClose" aria-label="Close">${I.x}</button>`;
   toastEl.hidden = false;
   if (!persist) toastTimer = setTimeout(hideToast, 2600);
 }
@@ -142,13 +145,18 @@ async function offerFile(blob, name) {
   }
   download(file);
 }
-const csvCell = v => { const s = String(v ?? ''); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+// Spreadsheet apps (Excel, Numbers, Google Sheets) treat text starting with = + - @ (or a tab/CR) as a
+// formula. Prefix such text with an apostrophe so it stays plain text. Plain numbers like -12.50 are left alone.
+const FORMULA_START = /^[=+\-@\t\r]/;
+const PLAIN_NUMBER = /^[+-]?\d+(\.\d+)?$/;
+const csvSafe = s => (FORMULA_START.test(s) && !PLAIN_NUMBER.test(s) ? "'" + s : s);
+const csvCell = v => { const s = csvSafe(String(v ?? '')); return /[",\n\r;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 const csvBlob = (lines, { bom = true } = {}) => new Blob([(bom ? '\uFEFF' : '') + lines.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n'], { type: 'text/csv' });
 const monthFileName = mk => `Expense-tracker-${monthName(mk).replace(/\s+/g, '-')}.csv`;
 
 // Monthly summary sheet, matching the user's template: Month, the fixed categories through Sports,
 // any other categories, a column with an empty header (always there), then Subscription, Travel,
-// Housing Cost, Other. One row per month, amounts in EUR, blank where nothing was spent.
+// Housing Cost, Other. One row per month, amounts in the export currency (EUR unless changed), blank where nothing was spent.
 function sheetColumns() {
   const slot = name => ({ name, ids: [] });
   const head = new Map(SHEET_HEAD.map(n => [n.toLowerCase(), slot(n)]));
@@ -170,7 +178,7 @@ function sheetLines(months) {
     const extraSum = Object.entries(byCat).reduce((a, [id, v]) => known.has(id) ? a : a + v, 0); // deleted categories → Other
     lines.push([monthName(mk), ...cols.map(c => {
       const v = c.ids.reduce((a, id) => a + (byCat[id] || 0), 0) + (c === other ? extraSum : 0);
-      return c.name && round2(v) ? v.toFixed(2) : '';
+      return c.name && round2(v) ? toExport(v).toFixed(2) : '';
     })]);
   }
   return lines;
@@ -178,7 +186,9 @@ function sheetLines(months) {
 async function exportCsv(mk) {
   if (S.tx.some(t => t.date.startsWith(mk) && (t.ratePending || typeof t.eur !== 'number'))) await resolvePending();
   const m = monthStats(mk);
+  await ensureExportRate();
   await offerFile(csvBlob(sheetLines([mk]), { bom: false }), monthFileName(mk));
+  exportFallbackNote();
   return { count: m.count, spent: m.spent };
 }
 // Same sheet with every month from the first expense up to this month.
@@ -188,7 +198,9 @@ async function exportMonthsCsv() {
   let mk = S.tx.filter(t => t.type === 'expense').reduce((a, t) => t.date.slice(0, 7) < a ? t.date.slice(0, 7) : a, cm);
   const months = [];
   for (; mk <= cm; mk = addMonthsKey(mk, 1)) months.push(mk);
+  await ensureExportRate();
   await offerFile(csvBlob(sheetLines(months), { bom: false }), `Expense-tracker-Monthly-summary-${today()}.csv`);
+  exportFallbackNote();
 }
 // Every expense ever recorded, one per row. This is the file that restores everything exactly.
 async function exportAllCsv() {
@@ -214,7 +226,9 @@ function parseCsv(text) {
     else cell += c;
   }
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
-  return rows.filter(r => r.some(x => x.trim() !== ''));
+  // Undo the apostrophe our exports put in front of formula-like text (see csvSafe).
+  const unguard = x => (/^'[=+\-@\t\r]/.test(x) ? x.slice(1) : x);
+  return rows.filter(r => r.some(x => x.trim() !== '')).map(r => r.map(unguard));
 }
 function normDate(v) {
   v = String(v || '').trim();
@@ -264,7 +278,10 @@ async function readImportFiles(files) {
         if (!mk) { badRows++; continue; }
         if (mk > curMonth()) { futureSkipped++; continue; }
         const date = mk === curMonth() ? today() : `${mk}-${pad(daysInMonth(mk))}`;
-        for (const [name, eur] of cells) out.push({ date, eur, catName: sheetCat(name), acctName: '', note: `${monthName(mk)} total`, amount: eur, currency: 'EUR', month: mk });
+        // Amounts are in the export currency (EUR unless changed), the same as the exported sheet.
+        const xc = exportCurSetting(), xr = rate(xc);
+        if (xc !== 'EUR' && !xr) throw new Error(`No ${xc} exchange rate yet. Go online and try again.`);
+        for (const [name, amt] of cells) out.push({ date, eur: xc === 'EUR' ? amt : round2(amt / xr), catName: sheetCat(name), acctName: '', note: `${monthName(mk)} total`, amount: amt, currency: xc, month: mk });
       }
       continue;
     }
@@ -359,9 +376,18 @@ csvInput.addEventListener('change', async () => {
   importFromWelcome = false;
 });
 
+// Make sure the export currency's rate is loaded before building a file with it.
+async function ensureExportRate() {
+  const c = exportCurSetting();
+  if (c !== 'EUR' && !fx.rates()[c]) { try { await fx.refresh([c]); } catch (e) { /* offline: falls back to EUR */ } }
+}
+function exportFallbackNote() {
+  if (exportCur() !== exportCurSetting()) toast(`Exported in ${exportCur()}`, { sub: `No ${exportCurSetting()} rate yet. Go online and try again.` });
+}
 async function exportPdf(mk) {
   toast('Creating report…');
   try {
+    await ensureExportRate();
     const blob = await buildReportPDF(reportData(mk));
     hideToast();
     await offerFile(blob, `expense-report-${mk}.pdf`);
@@ -380,7 +406,7 @@ function reportData(mk) {
   for (const t of S.tx) if (t.type === 'expense' && t.date.startsWith(mk)) daily[+t.date.slice(8) - 1] += eurOf(t);
   const busiest = daily.reduce((bi, v, i) => (v > daily[bi] ? i : bi), 0);
   const zero = daily.slice(0, daysUsed).filter(v => v === 0).length;
-  const months = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5)).map(k => { const v = monthStats(k).spent; return { label: monthName(k, 'short', false), value: v, valueStr: v ? fmtE(v, { compact: true }) : '' }; });
+  const months = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5)).map(k => { const v = monthStats(k).spent; return { label: monthName(k, 'short', false), value: v, valueStr: v ? fmtX(v, { compact: true }) : '' }; });
   const monthExp = S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk)).sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
   const all = [];
   for (const t of monthExp) {
@@ -388,34 +414,34 @@ function reportData(mk) {
     if (!g || g.key !== t.date) all.push(g = { key: t.date, label: fmtDate(t.date, { weekday: 'short', day: 'numeric', month: 'short' }), sum: 0, items: [] });
     g.sum += eurOf(t);
     const c = cat(t.categoryId);
-    g.items.push({ title: t.note || c.name, cat: `${c.icon} ${c.name}`, acct: (acct(t.accountId) || {}).name || '', value: fmtE(eurOf(t)) + (t.currency !== dispCur() ? ` (${money(t.amount, t.currency)})` : '') });
+    g.items.push({ title: t.note || c.name, cat: `${c.icon} ${c.name}`, acct: (acct(t.accountId) || {}).name || '', value: fmtX(eurOf(t)) + (t.currency !== exportCur() ? ` (${money(t.amount, t.currency)})` : '') });
   }
-  all.forEach(g => { g.sumStr = fmtE(g.sum); });
+  all.forEach(g => { g.sumStr = fmtX(g.sum); });
   const top = S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk)).sort((a, b) => eurOf(b) - eurOf(a)).slice(0, 10)
-    .map(t => ({ date: fmtDate(t.date, { day: 'numeric', month: 'short' }), title: t.note || cat(t.categoryId).name, cat: `${cat(t.categoryId).icon} ${cat(t.categoryId).name}`, value: fmtE(eurOf(t)) + (t.currency !== dispCur() ? ` (${money(t.amount, t.currency)})` : '') }));
+    .map(t => ({ date: fmtDate(t.date, { day: 'numeric', month: 'short' }), title: t.note || cat(t.categoryId).name, cat: `${cat(t.categoryId).icon} ${cat(t.categoryId).name}`, value: fmtX(eurOf(t)) + (t.currency !== exportCur() ? ` (${money(t.amount, t.currency)})` : '') }));
   const rec = S.recur.filter(r => r.active && r.type === 'expense').sort((a, b) => monthlyEquivalentEUR(b) - monthlyEquivalentEUR(a));
   const recMonthly = rec.reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
   return {
-    month: monthName(mk), currency: dispCur(), generated: fmtDate(today(), { day: 'numeric', month: 'long', year: 'numeric' }),
-    headline: hasB ? (left >= 0 ? `Under budget by ${fmtE(left)}` : `Over budget by ${fmtE(-left)}`) : (chg != null ? `${chg <= 0 ? 'Down' : 'Up'} ${Math.abs(Math.round(chg * 100))}% vs ${monthName(pk, 'long', false)}` : ''),
+    month: monthName(mk), currency: exportCur(), generated: fmtDate(today(), { day: 'numeric', month: 'long', year: 'numeric' }),
+    headline: hasB ? (left >= 0 ? `Under budget by ${fmtX(left)}` : `Over budget by ${fmtX(-left)}`) : (chg != null ? `${chg <= 0 ? 'Down' : 'Up'} ${Math.abs(Math.round(chg * 100))}% vs ${monthName(pk, 'long', false)}` : ''),
     headlineGood: hasB ? left >= 0 : (chg == null || chg <= 0),
     kpis: [
-      { label: isCur ? 'Spent so far' : 'Total spent', value: fmtE(m.spent), sub: `${m.count} expense${m.count === 1 ? '' : 's'}` },
-      hasB ? { label: 'Monthly budget', value: fmtE(B, { whole: true }), sub: left >= 0 ? `${fmtE(left)} left` : `${fmtE(-left)} over`, subColor: left >= 0 ? green : red }
-        : { label: 'Average per day', value: fmtE(m.spent / daysUsed), sub: `${daysUsed} days` },
-      { label: `vs ${monthName(pk, 'long', false)}`, value: chg == null ? '–' : `${chg <= 0 ? '↓' : '↑'} ${Math.abs(Math.round(chg * 100))}%`, color: chg == null ? undefined : chg <= 0 ? green : red, sub: `${monthName(pk, 'short', false)}: ${fmtE(p.spent, { whole: true })}` },
-      cats[0] ? { label: 'Top category', value: `${cats[0].cat.icon} ${cats[0].cat.name}`, sub: `${fmtE(cats[0].value)} · ${Math.round(cats[0].value / (m.spent || 1) * 100)}% of spend` } : { label: 'Top category', value: '–', sub: '' },
+      { label: isCur ? 'Spent so far' : 'Total spent', value: fmtX(m.spent), sub: `${m.count} expense${m.count === 1 ? '' : 's'}` },
+      hasB ? { label: 'Monthly budget', value: fmtX(B, { whole: true }), sub: left >= 0 ? `${fmtX(left)} left` : `${fmtX(-left)} over`, subColor: left >= 0 ? green : red }
+        : { label: 'Average per day', value: fmtX(m.spent / daysUsed), sub: `${daysUsed} days` },
+      { label: `vs ${monthName(pk, 'long', false)}`, value: chg == null ? '–' : `${chg <= 0 ? '↓' : '↑'} ${Math.abs(Math.round(chg * 100))}%`, color: chg == null ? undefined : chg <= 0 ? green : red, sub: `${monthName(pk, 'short', false)}: ${fmtX(p.spent, { whole: true })}` },
+      cats[0] ? { label: 'Top category', value: `${cats[0].cat.icon} ${cats[0].cat.name}`, sub: `${fmtX(cats[0].value)} · ${Math.round(cats[0].value / (m.spent || 1) * 100)}% of spend` } : { label: 'Top category', value: '–', sub: '' },
     ],
-    cats: cats.map(x => ({ name: x.cat.name, icon: x.cat.icon, color: x.cat.color, value: x.value, valueStr: fmtE(x.value), budget: catBudgetEUR(x.cat.id), budgetStr: fmtE(catBudgetEUR(x.cat.id), { whole: true }) })),
+    cats: cats.map(x => ({ name: x.cat.name, icon: x.cat.icon, color: x.cat.color, value: x.value, valueStr: fmtX(x.value), budget: catBudgetEUR(x.cat.id), budgetStr: fmtX(catBudgetEUR(x.cat.id), { whole: true }) })),
     catsDonut: topN(cats, 6).map(x => ({ value: x.value, color: x.cat.color })),
     hasCatBudgets: hasB && S.settings.budget.mode === 'category',
-    spentShort: fmtE(m.spent, { compact: true }),
+    spentShort: fmtX(m.spent, { compact: true }),
     daily, dailyBudget: hasB ? B / dim : null,
-    dailyNote: m.spent ? `Busiest day: ${fmtDate(`${mk}-${pad(busiest + 1)}`, { weekday: 'short', day: 'numeric', month: 'short' })} (${fmtE(daily[busiest])}). ${zero} day${zero === 1 ? '' : 's'} with no spending.${hasB ? ` Dashed line = even daily share of your budget (${fmtE(B / dim)}).` : ''}` : 'No spending recorded this month.',
-    months, budget: hasB ? B : 0, fmtShort: v => fmtE(v, { compact: true }),
-    top, all, allTotal: `${monthExp.length} expense${monthExp.length === 1 ? '' : 's'} · total ${fmtE(m.spent)}`,
+    dailyNote: m.spent ? `Busiest day: ${fmtDate(`${mk}-${pad(busiest + 1)}`, { weekday: 'short', day: 'numeric', month: 'short' })} (${fmtX(daily[busiest])}). ${zero} day${zero === 1 ? '' : 's'} with no spending.${hasB ? ` Dashed line = even daily share of your budget (${fmtX(B / dim)}).` : ''}` : 'No spending recorded this month.',
+    months, budget: hasB ? B : 0, fmtShort: v => fmtX(v, { compact: true }),
+    top, all, allTotal: `${monthExp.length} expense${monthExp.length === 1 ? '' : 's'} · total ${fmtX(m.spent)}`,
     recurring: rec.map(r => ({ name: r.name, freq: freqLabel(r.frequency) + (r.isSub ? ' · subscription' : ''), amount: money(r.amount, r.currency) })),
-    recurringTotal: rec.length ? `≈ ${fmtE(recMonthly)} per month · ${fmtE(recMonthly * 12, { whole: true })} per year` : '',
+    recurringTotal: rec.length ? `≈ ${fmtX(recMonthly)} per month · ${fmtX(recMonthly * 12, { whole: true })} per year` : '',
   };
 }
 
@@ -697,6 +723,7 @@ const A = {
     const c = el.dataset.v, st = S.settings;
     if (st.currencies.includes(c)) {
       if (c === st.defaultCurrency) return toast('That is your default currency');
+      if (c === exportCurSetting()) return toast('That is your export currency');
       st.currencies = st.currencies.filter(x => x !== c);
     } else {
       st.currencies.push(c);
@@ -803,6 +830,12 @@ document.addEventListener('change', async e => {
     await saveSettings();
     if (!fx.rates()[el.value]) { try { await fx.refresh([el.value]); } catch (err) { /* offline */ } }
     render(); toast(`Showing amounts in ${el.value}`);
+  } else if (k === 'exportCurrency') {
+    S.settings.exportCurrency = el.value;
+    if (!S.settings.currencies.includes(el.value)) S.settings.currencies.push(el.value);
+    await saveSettings();
+    if (!fx.rates()[el.value]) { try { await fx.refresh([el.value]); } catch (err) { /* offline */ } }
+    render(); toast(`Exports in ${el.value}`);
   } else if (k === 'reportMonth') { S.ui.reportMonth = el.value; render(); }
   else if (k === 'joeMode') {
     S.settings.joeMode = el.checked; await saveSettings(); render();
@@ -869,5 +902,5 @@ async function boot() {
 
 boot().catch(err => {
   console.error(err);
-  main.innerHTML = `<div class="empty"><div class="empty-e">⚠️</div><div class="empty-t">Couldn't start</div><div class="empty-s">${String(err.message || err)}</div></div>`;
+  main.innerHTML = `<div class="empty"><div class="empty-e">⚠️</div><div class="empty-t">Couldn't start</div><div class="empty-s">${esc(String(err.message || err))}</div></div>`;
 });

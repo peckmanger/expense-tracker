@@ -428,7 +428,7 @@ export function vMore() {
   </section>
   <h2 class="sec">Reports & data</h2>
   <section class="card list">
-    ${moreRow(I.doc, 'Monthly reports', 'PDF summary or CSV export (EUR)', 'push', '', 'data-v="reports"')}
+    ${moreRow(I.doc, 'Monthly reports', `PDF summary or CSV export (${st.exportCurrency || 'EUR'})`, 'push', '', 'data-v="reports"')}
     ${moreRow(I.up, 'Import CSV exports', 'Monthly summary tables or all-expenses CSVs — adds missing categories', 'importCsv')}
     ${moreRow(I.down, 'Back up all data', 'Save a .json file to Files / iCloud Drive', 'backup')}
     ${moreRow(I.up, 'Restore from backup', 'Replaces everything on this device', 'restore')}
@@ -605,8 +605,9 @@ export function vCurrencies() {
   return `${header('Currencies', { back: true })}
   <section class="card list">
     <label class="field"><span>Default currency</span><select data-change="defaultCurrency">${st.currencies.map(c => `<option value="${c}" ${c === st.defaultCurrency ? 'selected' : ''}>${c} · ${esc(curName(c))}</option>`).join('')}</select></label>
+    <label class="field"><span>Export currency</span><select data-change="exportCurrency">${[...new Set(['EUR', ...st.currencies])].map(c => `<option value="${c}" ${c === (st.exportCurrency || 'EUR') ? 'selected' : ''}>${c} · ${esc(curName(c))}</option>`).join('')}</select></label>
   </section>
-  <p class="hint">Everything is shown in your default currency. Behind the scenes each entry is also stored in EUR using the exchange rate of its date, and CSV exports are in EUR.</p>
+  <p class="hint">Everything is shown in your default currency. Behind the scenes each entry is also stored in EUR using the exchange rate of its date. Monthly summary CSVs and PDF reports use the export currency (EUR unless you change it), and monthly summary tables you import are read in it too. The All expenses CSV always stays in EUR, so it restores exactly.</p>
   <h2 class="sec">Available when adding</h2>
   <div class="search">${I.search}<input id="curSearch" type="search" placeholder="Search currencies…" value="${esc(S.ui.curSearch)}"></div>
   <section class="card" id="curList">${list.map(([c, n]) => { const on = st.currencies.includes(c); const r = rate(c);
@@ -626,10 +627,10 @@ export function vReports() {
   </section>
   <button class="btn-primary" data-a="makePdf" data-v="${mk}">${I.doc} Create PDF report</button>
   <button class="btn-secondary" data-a="makeCsv" data-v="${mk}">${I.down} Monthly summary CSV</button>
-  <p class="hint">The PDF covers spending, budget, categories and daily pattern, then lists the biggest expenses and every expense by date. The monthly summary CSV has a Month column, one column per category and a single row with ${monthName(mk)}'s totals in EUR.</p>
+  <p class="hint">The PDF covers spending, budget, categories and daily pattern, then lists the biggest expenses and every expense by date. The monthly summary CSV has a Month column, one column per category and a single row with ${monthName(mk)}'s totals in ${S.settings.exportCurrency || 'EUR'}.</p>
   <h2 class="sec">All months</h2>
   <button class="btn-secondary" data-a="makeMonthsCsv">${I.down} Monthly summary CSV, all months</button>
-  <p class="hint">The same table with one row per month, from your first expense until this month. You can fill in this table for past months (amounts in EUR) and import it under More → Import CSV exports: each filled cell becomes one entry for that category, dated the last day of the month.</p>
+  <p class="hint">The same table with one row per month, from your first expense until this month. You can fill in this table for past months (amounts in ${S.settings.exportCurrency || 'EUR'}) and import it under More → Import CSV exports: each filled cell becomes one entry for that category, dated the last day of the month.</p>
   <h2 class="sec">All expenses</h2>
   <button class="btn-secondary" data-a="makeAllCsv">${I.down} All expenses CSV</button>
   <p class="hint">Every expense ever recorded, one per row (date, amount in EUR, category, description, account, original amount and currency). This is the best file to keep as a backup — importing it under More → Import CSV exports brings everything back exactly.</p>`;

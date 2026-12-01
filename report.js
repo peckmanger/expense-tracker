@@ -197,7 +197,8 @@ function bars(ctx, { x, y, w, h, values, labels, color, colors, ref, fmt, valueL
     if (v > 0) { ctx.fillStyle = colors ? colors[i] : color; rr(ctx, bx, base - bh, bw, Math.max(1, bh), Math.min(4, bw / 2, bh / 2)); ctx.fill(); }
     if (clip) {
       ctx.fillStyle = '#fff'; ctx.fillRect(bx - 1, base - ih + 8, bw + 2, 2.5); ctx.fillRect(bx - 1, base - ih + 13, bw + 2, 2.5);
-      txt(ctx, fmt(v), bx + bw / 2 + 3, base - ih - 3, { size: 8, weight: 600, color: C.text, align: i > n - 4 ? 'right' : 'left' });
+      // Charts with per-bar value labels already print this bar's value just above it; don't draw a second one on top.
+      if (!valueLabels) txt(ctx, fmt(v), bx + bw / 2 + 3, base - ih - 3, { size: 8, weight: 600, color: C.text, align: i > n - 4 ? 'right' : 'left' });
     }
     if (labels[i]) txt(ctx, labels[i], bx + bw / 2, base + 11, { size: 8, color: C.muted, align: 'center' });
     if (valueLabels && v > 0) txt(ctx, valueLabels[i], bx + bw / 2, base - bh - 4, { size: 8, weight: 600, color: C.text, align: 'center' });
