@@ -1,10 +1,10 @@
 // sw.js — makes the app open offline. Your data is NOT here; it lives in IndexedDB.
 // Strategy: serve from cache instantly, refresh the cache in the background.
 // After you upload new files, the update shows up the next time you open the app.
-const CACHE = 'expenses-v5';
+const CACHE = 'expenses-v6';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './store.js', './views.js', './charts.js',
-  './report.js', './fx.js', './db.js', './manifest.json', './icon-180.png', './icon-192.png', './icon-512.png',
+  './report.js', './fx.js', './db.js', './manifest.json', './icon-180.png', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './icon.svg',
 ];
 
 self.addEventListener('install', e => {
