@@ -174,7 +174,7 @@ function sheetLines(months) {
   const known = new Set(cols.flatMap(c => c.ids));
   const lines = [['Month', ...cols.map(c => c.name)]];
   for (const mk of months) {
-    const { byCat } = monthStats(mk);
+    const { byCat } = monthStats(mk, true);
     const extraSum = Object.entries(byCat).reduce((a, [id, v]) => known.has(id) ? a : a + v, 0); // deleted categories → Other
     lines.push([monthName(mk), ...cols.map(c => {
       const v = c.ids.reduce((a, id) => a + (byCat[id] || 0), 0) + (c === other ? extraSum : 0);
@@ -185,7 +185,7 @@ function sheetLines(months) {
 }
 async function exportCsv(mk) {
   if (S.tx.some(t => t.date.startsWith(mk) && (t.ratePending || typeof t.eur !== 'number'))) await resolvePending();
-  const m = monthStats(mk);
+  const m = monthStats(mk, true);
   await ensureExportRate();
   await offerFile(csvBlob(sheetLines([mk]), { bom: false }), monthFileName(mk));
   exportFallbackNote();
@@ -396,17 +396,19 @@ async function exportPdf(mk) {
   }
 }
 function reportData(mk) {
-  const m = monthStats(mk), pk = addMonthsKey(mk, -1), p = monthStats(pk);
-  const B = totalBudgetEUR(), hasB = hasBudget(), left = B - m.spent, dim = daysInMonth(mk);
+  // The PDF is an export, so it includes categories that are excluded from spending.
+  // Only the budget comparison leaves them out, the same as in the app.
+  const m = monthStats(mk, true), pk = addMonthsKey(mk, -1), p = monthStats(pk, true);
+  const B = totalBudgetEUR(), hasB = hasBudget(), left = B - monthStats(mk).spent, dim = daysInMonth(mk);
   const isCur = mk === curMonth(), daysUsed = isCur ? +today().slice(8) : dim;
   const chg = p.spent > 0 ? (m.spent - p.spent) / p.spent : null;
   const green = '#248a3d', red = '#d70015';
-  const cats = byCategory(mk + '-01', mk + '-31');
+  const cats = byCategory(mk + '-01', mk + '-31', true);
   const daily = Array.from({ length: dim }, () => 0);
   for (const t of S.tx) if (t.type === 'expense' && t.date.startsWith(mk)) daily[+t.date.slice(8) - 1] += eurOf(t);
   const busiest = daily.reduce((bi, v, i) => (v > daily[bi] ? i : bi), 0);
   const zero = daily.slice(0, daysUsed).filter(v => v === 0).length;
-  const months = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5)).map(k => { const v = monthStats(k).spent; return { label: monthName(k, 'short', false), value: v, valueStr: v ? fmtX(v, { compact: true }) : '' }; });
+  const months = Array.from({ length: 6 }, (_, i) => addMonthsKey(mk, i - 5)).map(k => { const v = monthStats(k, true).spent; return { label: monthName(k, 'short', false), value: v, valueStr: v ? fmtX(v, { compact: true }) : '' }; });
   const monthExp = S.tx.filter(t => t.type === 'expense' && t.date.startsWith(mk)).sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0));
   const all = [];
   for (const t of monthExp) {
@@ -702,7 +704,7 @@ const A = {
   async saveCategory() {
     if (!val('name').trim()) return toast('Give the category a name');
     const d = S.draft;
-    const c = { ...d, id: d.id || uid(), name: val('name').trim(), icon: val('icon') || '🏷️', color: val('color'), order: d.order ?? catsOf(d.type).length };
+    const c = { ...d, id: d.id || uid(), name: val('name').trim(), icon: val('icon') || '🏷️', color: val('color'), order: d.order ?? catsOf(d.type).length, excluded: !field('counted').checked };
     await upsert('cats', c); closeSheet(); render();
   },
   async deleteCategory() {

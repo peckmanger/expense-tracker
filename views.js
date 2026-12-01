@@ -2,7 +2,7 @@
 import {
   S, CURRENCIES, curName, PALETTE, esc, pad, today, parseD, curMonth, addMonthsKey, addDays, daysInMonth,
   monthName, fmtDate, dayLabel, daysBetween, startOfWeek, money, dispCur, fmtE, toDisp, eurToCur, curToEur, eurOf, rate,
-  cat, acct, catsOf, accounts, sumRange, monthStats, byCategory, topN, accountBalanceEUR, hasBudget,
+  cat, acct, catsOf, accounts, sumRange, monthStats, byCategory, topN, accountBalanceEUR, hasBudget, counted,
   totalBudgetEUR, catBudgetEUR, monthlyEquivalentEUR, occurrences, freqLabel, ymd, fmtT, fmtAxis, joe, spentByAccount,
 } from './store.js';
 import { lineChart, barChart, donut } from './charts.js';
@@ -76,7 +76,7 @@ export function txRow(t) {
 
 function dailyTotals(mk) {
   const d = {};
-  for (const t of S.tx) if (t.type === 'expense' && t.date.startsWith(mk)) { const k = +t.date.slice(8); d[k] = (d[k] || 0) + eurOf(t); }
+  for (const t of S.tx) if (t.type === 'expense' && t.date.startsWith(mk) && counted(t)) { const k = +t.date.slice(8); d[k] = (d[k] || 0) + eurOf(t); }
   return d;
 }
 function cumulative(mk, upto) {
@@ -482,7 +482,7 @@ const WEEKDAYS = `<div class="cal-grid wd">${['M', 'T', 'W', 'T', 'F', 'S', 'S']
 export function vCalendar() {
   const mode = S.ui.calMode, t = today();
   let body = '', title = '', total = 0;
-  const exp = (f, to) => S.tx.filter(x => x.type === 'expense' && x.date >= f && x.date <= to);
+  const exp = (f, to) => S.tx.filter(x => x.type === 'expense' && x.date >= f && x.date <= to && counted(x));
   if (mode === 'month') {
     const mk = S.ui.calMonth || curMonth();
     const dim = daysInMonth(mk), first = (parseD(mk + '-01').getDay() + 6) % 7;
@@ -505,7 +505,7 @@ export function vCalendar() {
   } else if (mode === 'week') {
     const ws = S.ui.calWeek || startOfWeek(t), we = addDays(ws, 6);
     const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
-    const per = days.map(d => S.tx.filter(x => x.type === 'expense' && x.date === d).reduce((a, x) => a + eurOf(x), 0));
+    const per = days.map(d => S.tx.filter(x => x.type === 'expense' && x.date === d && counted(x)).reduce((a, x) => a + eurOf(x), 0));
     const sched = new Set(S.recur.flatMap(r => occurrences(r, addDays(t, 1), we)));
     total = per.reduce((a, v) => a + v, 0);
     title = `${fmtDate(ws, { day: 'numeric', month: 'short' })} – ${fmtDate(we, { day: 'numeric', month: 'short' })}`;
@@ -534,8 +534,8 @@ export function vCalendar() {
 
 export function vSubs() {
   const act = S.recur.filter(r => r.active && r.type === 'expense');
-  const monthly = act.reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
-  const subsMonthly = act.filter(r => r.isSub).reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
+  const monthly = act.filter(counted).reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
+  const subsMonthly = act.filter(r => r.isSub && counted(r)).reduce((a, r) => a + monthlyEquivalentEUR(r), 0);
   const row = r => {
     const c = cat(r.categoryId);
     return `<button class="row${r.active ? '' : ' paused'}" data-a="editRecurring" data-id="${r.id}">${icon(c)}<span class="grow"><span class="t1">${esc(r.name)}</span><span class="t2">${freqLabel(r.frequency)} · ${r.active ? 'next ' + fmtDate(r.nextDate, { day: 'numeric', month: 'short' }) : 'paused'}</span></span>
@@ -596,7 +596,7 @@ export function vCategories() {
   const type = 'expense';
   return `${header('Categories', { back: true, right: iconBtn(I.plus, 'newCategory', 'aria-label="Add category"') })}
   <section class="card">${catsOf(type).map(c => { const n = S.tx.filter(t => t.categoryId === c.id).length;
-    return `<button class="row" data-a="editCategory" data-id="${c.id}">${icon(c)}<span class="grow"><span class="t1">${esc(c.name)}</span><span class="t2">${n} expense${n === 1 ? '' : 's'}${catBudgetEUR(c.id) ? ' · limit ' + fmtT(catBudgetEUR(c.id), { whole: true }) : ''}</span></span>${I.chevR}</button>`; }).join('')}</section>`;
+    return `<button class="row" data-a="editCategory" data-id="${c.id}">${icon(c)}<span class="grow"><span class="t1">${esc(c.name)}</span><span class="t2">${n} expense${n === 1 ? '' : 's'}${c.excluded ? ' · not counted in spending' : ''}${catBudgetEUR(c.id) ? ' · limit ' + fmtT(catBudgetEUR(c.id), { whole: true }) : ''}</span></span>${I.chevR}</button>`; }).join('')}</section>`;
 }
 
 export function vCurrencies() {
@@ -684,7 +684,7 @@ export function sBudget() {
   </div>
   <div id="budCats" ${b.mode === 'category' ? '' : 'hidden'}>
     <p class="hint">Set a limit for the categories you care about. Your monthly budget is the sum. Leave others empty.</p>
-    <div class="card list form">${catsOf('expense').map(c => `<label class="field"><span>${esc(c.icon)} ${esc(c.name)}</span><input class="num" inputmode="decimal" data-cat="${c.id}" placeholder="—" value="${conv(b.perCategory[c.id])}"><em>${dc}</em></label>`).join('')}</div>
+    <div class="card list form">${catsOf('expense').filter(c => !c.excluded).map(c => `<label class="field"><span>${esc(c.icon)} ${esc(c.name)}</span><input class="num" inputmode="decimal" data-cat="${c.id}" placeholder="—" value="${conv(b.perCategory[c.id])}"><em>${dc}</em></label>`).join('')}</div>
   </div>
   <button class="btn-primary" data-a="saveBudget">Save budget</button>
   ${hasBudget() ? `<button class="btn-danger" data-a="clearBudget">Remove budget</button>` : ''}`;
@@ -748,7 +748,9 @@ export function sCategory(d) {
   <div class="card list form">
     <label class="field"><span>Name</span><input name="name" value="${esc(d.name || '')}" placeholder="e.g. Coffee"></label>
     <label class="field"><span>Emoji</span><input name="icon" class="num" maxlength="4" value="${esc(d.icon || '🏷️')}"></label>
+    <label class="field"><span>Count in spending</span><input type="checkbox" name="counted" class="switch" ${d.excluded ? '' : 'checked'}></label>
   </div>
+  <p class="hint">Turn off for things like rent or transfers you don't want in your monthly spending. They stay in your expense list and in every CSV and PDF export, but are left out of totals, charts and budgets.</p>
   <div class="swatches">${PALETTE.map(c => `<button type="button" class="sw${c === d.color ? ' on' : ''}" style="background:${c}" data-a="pickColor" data-v="${c}"></button>`).join('')}</div>
   <input type="hidden" name="color" value="${d.color}">
   <button class="btn-primary" data-a="saveCategory">${d.id ? 'Save' : 'Add category'}</button>

@@ -183,30 +183,38 @@ export const catsOf = type => S.cats.filter(c => c.type === type).sort((a, b) =>
 export const accounts = () => [...S.accts].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
 // ---------- aggregates ----------
+// A category can be excluded from spending: its expenses stay in the list and in every
+// export (CSV and PDF), but are left out of totals, overviews, charts and budgets.
+export const isExcluded = id => !!(S.cats.find(c => c.id === id) || {}).excluded;
+export const counted = t => !isExcluded(t.categoryId);
 export function sumRange(from, to, type = 'expense', pred) {
   let s = 0;
   for (const t of S.tx) {
     if (t.type !== type || t.date < from || t.date > to) continue;
+    if (type === 'expense' && !counted(t)) continue;
     if (pred && !pred(t)) continue;
     s += eurOf(t);
   }
   return s;
 }
-export function monthStats(mk) {
+// all = true also counts excluded categories (used by the exports).
+export function monthStats(mk, all = false) {
   let spent = 0, income = 0, count = 0;
   const byCat = {};
   for (const t of S.tx) {
     if (!t.date.startsWith(mk)) continue;
+    if (!all && t.type === 'expense' && !counted(t)) continue;
     const e = eurOf(t);
     if (t.type === 'expense') { spent += e; count++; byCat[t.categoryId] = (byCat[t.categoryId] || 0) + e; }
     else income += e;
   }
   return { spent, income, net: income - spent, byCat, count };
 }
-export function byCategory(from, to) {
+export function byCategory(from, to, all = false) {
   const m = {};
   for (const t of S.tx) {
     if (t.type !== 'expense' || t.date < from || t.date > to) continue;
+    if (!all && !counted(t)) continue;
     m[t.categoryId] = (m[t.categoryId] || 0) + eurOf(t);
   }
   return Object.entries(m).map(([id, v]) => ({ cat: cat(id), value: v })).sort((a, b) => b.value - a.value);
@@ -220,7 +228,7 @@ export function topN(list, n = 5) {
 export function spentByAccount(from, to) {
   const m = {};
   for (const t of S.tx) {
-    if (t.type !== 'expense' || t.date < from || t.date > to) continue;
+    if (t.type !== 'expense' || t.date < from || t.date > to || !counted(t)) continue;
     m[t.accountId] = (m[t.accountId] || 0) + eurOf(t);
   }
   return m;
@@ -232,18 +240,20 @@ export function accountBalanceEUR(a) {
 }
 
 // ---------- budgets ----------
+// Limits on excluded categories don't count towards the budget.
+const catLimits = b => Object.entries(b.perCategory).filter(([id]) => !isExcluded(id)).map(([, v]) => +v || 0);
 export function hasBudget() {
   const b = S.settings.budget;
-  return b.mode === 'total' ? +b.total > 0 : Object.values(b.perCategory).some(v => +v > 0);
+  return b.mode === 'total' ? +b.total > 0 : catLimits(b).some(v => v > 0);
 }
 export function totalBudgetEUR() {
   const b = S.settings.budget;
   if (b.mode === 'total') return curToEur(+b.total || 0, b.currency);
-  return curToEur(Object.values(b.perCategory).reduce((a, v) => a + (+v || 0), 0), b.currency);
+  return curToEur(catLimits(b).reduce((a, v) => a + v, 0), b.currency);
 }
 export function catBudgetEUR(id) {
   const b = S.settings.budget;
-  if (b.mode !== 'category') return 0;
+  if (b.mode !== 'category' || isExcluded(id)) return 0;
   const v = +b.perCategory[id] || 0;
   return v ? curToEur(v, b.currency) : 0;
 }
